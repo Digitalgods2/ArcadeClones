@@ -2,6 +2,73 @@
 
 ArcadeClones is a browser-based collection of seven fan-made tributes to landmark arcade games from the late 1970s and early 1980s. Every game runs locally from its own HTML file with no build step or external game assets.
 
+## Installation
+
+ArcadeClones is a static website, so it does not require a traditional installer, package manager, or build process. Keep `menu.html` and all seven game files together in the same folder.
+
+Because the GitHub repository is private, you must be signed in to a GitHub account with access to the repository before downloading or cloning it.
+
+The command-line download option requires Git. The optional local-server commands require Python 3.
+
+### Windows
+
+1. Open the repository on GitHub, select **Code**, and choose **Download ZIP**.
+2. Right-click the downloaded ZIP file, select **Extract All**, and open the extracted `ArcadeClones` folder.
+3. Double-click `menu.html` to launch the arcade in your default browser.
+
+Alternatively, clone the repository with Git:
+
+```powershell
+git clone https://github.com/Digitalgods2/ArcadeClones.git
+cd ArcadeClones
+start menu.html
+```
+
+For the most reliable browser behavior, you can run a local web server from the folder:
+
+```powershell
+py -m http.server 8000
+```
+
+Then open <http://localhost:8000/menu.html>.
+
+### macOS
+
+1. Open the repository on GitHub, select **Code**, and choose **Download ZIP**.
+2. Open the downloaded ZIP file, then open the extracted `ArcadeClones` folder.
+3. Double-click `menu.html` to launch the arcade in your default browser.
+
+Alternatively, use Terminal:
+
+```bash
+git clone https://github.com/Digitalgods2/ArcadeClones.git
+cd ArcadeClones
+open menu.html
+```
+
+To use a local web server instead:
+
+```bash
+python3 -m http.server 8000
+open http://localhost:8000/menu.html
+```
+
+### Linux
+
+1. Open the repository on GitHub, select **Code**, and choose **Download ZIP**.
+2. Extract the ZIP file and open the extracted `ArcadeClones` directory.
+3. Open `menu.html` in a modern browser.
+
+Alternatively, use a terminal:
+
+```bash
+git clone https://github.com/Digitalgods2/ArcadeClones.git
+cd ArcadeClones
+python3 -m http.server 8000
+```
+
+Then open <http://localhost:8000/menu.html>. To launch it from the terminal on many desktop distributions, run `xdg-open http://localhost:8000/menu.html`.
+
 ## Start playing
 
 Open [`menu.html`](menu.html) in a modern desktop or mobile browser and select a cabinet. You can click or tap a game, use the arrow keys to move through the menu, and press `Enter` to launch the selected title.
