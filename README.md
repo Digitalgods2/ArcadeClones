@@ -33,3 +33,7 @@ If your browser restricts local-file features, serve the folder from any simple 
 ## Technical notes
 
 The games use HTML5 Canvas for rendering, `requestAnimationFrame` for their game loops, and browser APIs such as Web Audio for synthesized effects. The collection is intended for personal and educational use as a tribute to the original arcade games. The original game names and trademarks belong to their respective owners.
+
+---
+
+Copyright © 2026 digitalgods.ai. All rights reserved.
