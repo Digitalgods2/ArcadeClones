@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<link rel="icon" href="data:,">
+<title>CENTIPEDE — Arcade Clone</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: #050507 radial-gradient(ellipse at center, #101018 0%, #000 75%);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    font-family: "Courier New", monospace;
+  }
+  #cabinet {
+    position: relative;
+    width: min(94vw, calc(92vh * 0.9375));
+    aspect-ratio: 480 / 512;
+    border-radius: 12px;
+    box-shadow: 0 0 60px rgba(80, 255, 120, .12), 0 0 120px rgba(0,0,0,.9), inset 0 0 40px #000;
+    overflow: hidden;
+    background: #000;
+  }
+  canvas {
+    width: 100%; height: 100%;
+    display: block;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    touch-action: none;
+    cursor: crosshair;
+  }
+  /* CRT scanlines + vignette overlay */
+  #crt {
+    position: absolute; inset: 0; pointer-events: none;
+    background:
+      repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0px, rgba(0,0,0,0) 2px, rgba(0,0,0,.18) 3px, rgba(0,0,0,.18) 4px);
+    mix-blend-mode: multiply;
+  }
+  #crt::after {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%);
+  }
+</style>
+</head>
+<body>
+<style>
+  #arcade-menu-button{all:unset;box-sizing:border-box;position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));z-index:9999;display:flex;align-items:center;gap:9px;padding:9px 11px;border:2px solid #ff3cac;border-radius:4px;background:rgba(3,3,12,.88);box-shadow:0 0 0 2px #050505,0 0 16px rgba(255,60,172,.72),inset 0 0 12px rgba(0,229,255,.12);color:#fff36a;font:700 11px/1 "Courier New",monospace;letter-spacing:.08em;text-shadow:0 0 7px #fff36a;cursor:pointer;opacity:.78;transition:opacity .15s,transform .15s,box-shadow .15s}
+  #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
+  #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
+</style>
+<button id="arcade-menu-button" type="button" aria-label="Exit Centipede and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<script>
+(() => {
+  const exitToArcade = () => window.location.assign('menu.html');
+  document.getElementById('arcade-menu-button').addEventListener('click', event => { event.stopPropagation(); exitToArcade(); });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      event.preventDefault(); event.stopImmediatePropagation(); exitToArcade();
+    }
+  }, { capture: true });
+})();
+</script>
+<div id="cabinet">
+  <canvas id="game" width="480" height="512"></canvas>
+  <div id="crt"></div>
+</div>
+
+<script>
+'use strict';
+/* ============================================================
+   CENTIPEDE — faithful single-file arcade clone
+   Grid: 30x30 cells @ 16px = 480x480 playfield + 32px HUD
+   ============================================================ */
+
+// ---------- Constants ----------
+const COLS = 30, ROWS = 30, CELL = 16;
+const W = 480, PLAY_H = 480, HUD = 32, H = 512;
+const PLAYER_TOP = ROWS - 5;              // bottom 1/6 = rows 25..29
+const SHROOM_DENSITY = 0.075;
+const FLEA_THRESHOLD = 5;
+
+const SCORE = { HEAD:100, BODY:10, SHROOM:1, RESTORE:5, FLEA:200, SCORPION:1000 };
+const EXTRA_LIFE_EVERY = 12000;
+
+const clamp = (v,a,b)=> v<a?a : v>b?b : v;
+const rand  = (a,b)=> a + Math.random()*(b-a);
+const randi = (a,b)=> Math.floor(rand(a,b+1));
+
+// Safe localStorage wrapper
+const store = {
+  get(k,d){ try{ const v=localStorage.getItem(k); return v?JSON.parse(v):d; }catch(e){ return d; } },
+  set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+};
+
+/* ============================================================
+   AUDIO — all SFX synthesized with Web Audio API
+   ============================================================ */
+class AudioFX {
+  constructor(){ this.ctx=null; this.master=null; this.muted=false; this.noiseBuf=null; }
+  ensure(){
+    if(this.ctx){ if(this.ctx.state==='suspended') this.ctx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if(!AC) return;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.55;
+    this.master.connect(this.ctx.destination);
+    const len = this.ctx.sampleRate;
+    this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = this.noiseBuf.getChannelData(0);
+    for(let i=0;i<len;i++) d[i]=Math.random()*2-1;
+  }
+  toggleMute(){ this.muted=!this.muted; if(this.master) this.master.gain.value=this.muted?0:0.55; }
+  tone(f0,f1,dur,type='square',vol=0.2,delay=0){
+    if(!this.ctx||this.muted) return;
+    const t=this.ctx.currentTime+delay;
+    const o=this.ctx.createOscillator(), g=this.ctx.createGain();
+    o.type=type; o.frequency.setValueAtTime(Math.max(1,f0),t);
+    if(f1 && f1!==f0) o.frequency.exponentialRampToValueAtTime(Math.max(1,f1),t+dur);
+    g.gain.setValueAtTime(vol,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    o.connect(g); g.connect(this.master);
+    o.start(t); o.stop(t+dur+0.03);
+  }
+  noise(dur,vol=0.3,fc=1200,delay=0){
+    if(!this.ctx||this.muted) return;
+    const t=this.ctx.currentTime+delay;
+    const s=this.ctx.createBufferSource(); s.buffer=this.noiseBuf; s.loop=true;
+    const f=this.ctx.createBiquadFilter(); f.type='lowpass'; f.frequency.value=fc;
+    const g=this.ctx.createGain();
+    g.gain.setValueAtTime(vol,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    s.connect(f); f.connect(g); g.connect(this.master);
+    s.start(t); s.stop(t+dur+0.03);
+  }
+  fire()        { this.tone(950,180,0.09,'square',0.14); }
+  segHit()      { this.tone(520,140,0.08,'square',0.2); this.noise(0.06,0.1,1800); }
+  shroomHit()   { this.tone(240,120,0.04,'square',0.12); }
+  shroomDie()   { this.noise(0.1,0.16,900); this.tone(300,80,0.08,'triangle',0.14); }
+  fleaTick()    { this.tone(1500,900,0.03,'square',0.045); }
+  fleaDie()     { this.tone(1200,180,0.16,'sawtooth',0.18); }
+  spiderBoing() { this.tone(180,900,0.1,'triangle',0.13); }
+  scorpTick()   { this.tone(220,220,0.05,'square',0.07); this.tone(165,165,0.05,'square',0.07,0.07); }
+  beat(alt)     { this.tone(alt?190:150, alt?115:90, 0.055,'sine',0.22); }
+  explosion()   { this.noise(0.7,0.45,700); this.tone(140,26,0.7,'sawtooth',0.3); }
+  waveClear()   { [523,659,784,1046].forEach((f,i)=>this.tone(f,f,0.11,'square',0.16,i*0.09)); }
+  extraLife()   { [880,1175,1568].forEach((f,i)=>this.tone(f,f,0.1,'square',0.16,i*0.08)); }
+  restoreTick() { this.tone(1000,1600,0.03,'square',0.06); }
+  uiTick()      { this.tone(700,700,0.03,'square',0.08); }
+}
+
+/* ============================================================
+   SPRITES — pixel art arrays, pre-rendered to offscreen canvases
+   ============================================================ */
+function makeSprite(art, map, scale=2){
+  const c=document.createElement('canvas');
+  c.width=art[0].length*scale; c.height=art.length*scale;
+  const g=c.getContext('2d');
+  for(let y=0;y<art.length;y++) for(let x=0;x<art[y].length;x++){
+    const col=map[art[y][x]];
+    if(col){ g.fillStyle=col; g.fillRect(x*scale,y*scale,scale,scale); }
+  }
+  return c;
+}
+
+const HEAD_ART = [
+"..A..A..",
+".AHHHHA.",
+".HHHHHH.",
+"HHWHHWHH",
+"HHHHHHHH",
+"HHHHHHHH",
+".HHHHHH.",
+"..H..H..",
+];
+const BODY_A = [
+"..BBBB..",
+".BBBBBB.",
+"BBBBBBBB",
+"BBBBBBBB",
+"BBBBBBBB",
+".BBBBBB.",
+".L.LL.L.",
+"........",
+];
+const BODY_B = [
+"..BBBB..",
+".BBBBBB.",
+"BBBBBBBB",
+"BBBBBBBB",
+"BBBBBBBB",
+".BBBBBB.",
+"L.L..L.L",
+"........",
+];
+const MUSH_ART = {  // 4 damage states
+ 4:[ "..CCCC..",".CCHCCC.","CCCCCCCC","CCHCCHCC","..SSSS..","..SSSS..","..SSSS..","..SSSS.." ],
+ 3:[ "..CCCC..",".CCHC...","CCCCCC..","CCHCCH..","..SSSS..","..SS.S..","..SSSS..","...SS..." ],
+ 2:[ "...CC...",".CCHC...",".CCCC...","..HC....","..SSS...","..S.....","..SSS...","...S...." ],
+ 1:[ "........","...C....","..CC....","...C....","..SS....","..S.....","...S....","........" ],
+};
+const PLAYER_ART = [
+"...XX...",
+"...XX...",
+"..XXXX..",
+".XCXXCX.",
+"XXXXXXXX",
+"X.XXXX.X",
+"..X..X..",
+"........",
+];
+const FLEA_ART = [
+".X....X.",
+"..XXXX..",
+".XXXXXX.",
+"XXXXXXXX",
+"XXXXXXXX",
+".X.XX.X.",
+"X..XX..X",
+"........",
+];
+const SPIDER_ART = [
+"X..XX..X",
+".X.XX.X.",
+"..XXXX..",
+"XXXXXXXX",
+"XWXXXXWX",
+"..XXXX..",
+".X.XX.X.",
+"X..XX..X",
+];
+const SCORPION_ART = [
+"...........",
+"..X......X.",
+".XXX....XX.",
+"XXSSSSSSSX.",
+"XSSSSSSSSXX",
+"XXSSSSSSSX.",
+".X.X..X.X..",
+"...........",
+];
+
+const CENT_PALETTES = [
+  {head:'#ff3b30', body:'#4dff4d'},
+  {head:'#ff9f0a', body:'#64d2ff'},
+  {head:'#bf5af2', body:'#ffe14d'},
+  {head:'#30f2f2', body:'#ff5f8f'},
+  {head:'#8dff57', body:'#ff8df3'},
+];
+const MUSH_PAL = { C:'#ff3b5c', H:'#ffd166', S:'#f4ecd8' };
+const MUSH_POISON_PAL = { C:'#7cff00', H:'#ffffff', S:'#ff2df7' };
+
+const Sprites = {
+  mush:{}, poisonMush:{},
+  init(){
+    for(let hp=1;hp<=4;hp++){
+      this.mush[hp]       = makeSprite(MUSH_ART[hp], MUSH_PAL);
+      this.poisonMush[hp] = makeSprite(MUSH_ART[hp], MUSH_POISON_PAL);
+    }
+    this.player = makeSprite(PLAYER_ART, {X:'#f5f5f5', C:'#00e5ff'});
+    this.flea   = makeSprite(FLEA_ART,   {X:'#ff9f0a'});
+    this.spider = makeSprite(SPIDER_ART, {X:'#ff375f', W:'#ffffff'});
+    this.scorpion = makeSprite(SCORPION_ART, {S:'#bf5af2', X:'#7d3af0'});
+  },
+  buildCentipede(pal){
+    this.head  = makeSprite(HEAD_ART, {H:pal.head, A:'#ffffff', W:'#111'});
+    this.bodyA = makeSprite(BODY_A, {B:pal.body, L:'#111'});
+    this.bodyB = makeSprite(BODY_B, {B:pal.body, L:'#111'});
+  }
+};
+
+/* ============================================================
+   MUSHROOM FIELD
+   ============================================================ */
+class MushroomField {
+  constructor(){ this.grid=[]; this.clear(); }
+  clear(){ this.grid=Array.from({length:ROWS},()=>Array(COLS).fill(null)); }
+  generate(){
+    this.clear();
+    for(let r=2;r<PLAYER_TOP-1;r++)
+      for(let c=0;c<COLS;c++)
+        if(Math.random()<SHROOM_DENSITY) this.grid[r][c]={hp:4,poisoned:false};
+  }
+  inBounds(c,r){ return c>=0&&c<COLS&&r>=0&&r<ROWS; }
+  get(c,r){ return this.inBounds(c,r)?this.grid[r][c]:null; }
+  set(c,r,m){ if(this.inBounds(c,r)) this.grid[r][c]=m; }
+  remove(c,r){ if(this.inBounds(c,r)) this.grid[r][c]=null; }
+  hit(c,r){ // returns 'destroyed'|'hit'|null
+    const m=this.get(c,r); if(!m) return null;
+    m.hp--;
+    if(m.hp<=0){ this.grid[r][c]=null; return 'destroyed'; }
+    return 'hit';
+  }
+  countInPlayerArea(){
+    let n=0;
+    for(let r=PLAYER_TOP;r<ROWS;r++) for(let c=0;c<COLS;c++) if(this.grid[r][c]) n++;
+    return n;
+  }
+  damagedList(){
+    const out=[];
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++)
+      if(this.grid[r][c] && this.grid[r][c].hp<4) out.push({c,r});
+    return out;
+  }
+  clearPoison(){
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++)
+      if(this.grid[r][c]) this.grid[r][c].poisoned=false;
+  }
+  draw(g){
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      const m=this.grid[r][c]; if(!m) continue;
+      const spr = m.poisoned ? Sprites.poisonMush[m.hp] : Sprites.mush[m.hp];
+      g.drawImage(spr, c*CELL, r*CELL);
+    }
+  }
+}
+
+/* ============================================================
+   PLAYER — the Bug Blaster
+   ============================================================ */
+class Player {
+  constructor(){ this.reset(); }
+  reset(){
+    this.x=W/2; this.y=PLAY_H-CELL*1.5;
+    this.speed=330; this.cool=0; this.invuln=0; this.alive=true;
+  }
+  update(dt, input, game){
+    if(!this.alive) return;
+    this.cool=Math.max(0,this.cool-dt);
+    this.invuln=Math.max(0,this.invuln-dt);
+    let dx=(input.right?1:0)-(input.left?1:0);
+    let dy=(input.down?1:0)-(input.up?1:0);
+    if(dx||dy){
+      const len=Math.hypot(dx,dy)||1;
+      this.x+=dx/len*this.speed*dt;
+      this.y+=dy/len*this.speed*dt;
+    } else if(input.pointerActive){
+      const tx=input.px, ty=input.py;
+      const ddx=tx-this.x, ddy=ty-this.y, d=Math.hypot(ddx,ddy);
+      if(d>2){
+        const step=Math.min(d,this.speed*dt);
+        this.x+=ddx/d*step; this.y+=ddy/d*step;
+      }
+    }
+    this.x=clamp(this.x,8,W-8);
+    this.y=clamp(this.y,PLAYER_TOP*CELL+8,PLAY_H-8);
+    if(input.firing && this.cool<=0 && !game.dart){
+      game.dart=new Projectile(this.x,this.y-10);
+      game.fx.fire();
+      this.cool=0.15;
+    }
+  }
+  draw(g, t){
+    if(!this.alive) return;
+    if(this.invuln>0 && Math.floor(t*12)%2===0) return; // blink while invulnerable
+    g.drawImage(Sprites.player, this.x-8, this.y-8);
+  }
+}
+
+/* ============================================================
+   PROJECTILE — single-shot dart
+   ============================================================ */
+class Projectile {
+  constructor(x,y){ this.x=x; this.y=y; this.speed=880; this.dead=false; }
+  update(dt){ this.y-=this.speed*dt; if(this.y<-8) this.dead=true; }
+  draw(g){
+    g.fillStyle='#fffd54';
+    g.fillRect(this.x-1,this.y-6,2,8);
+  }
+}
+
+/* ============================================================
+   CENTIPEDE — chain of autonomous segments
+   ============================================================ */
+class Segment {
+  constructor(col,row,dir,speed){
+    this.x=col*CELL+CELL/2; this.y=row*CELL+CELL/2;
+    this.row=row; this.dir=dir; this.vdir=1;
+    this.speed=speed;                 // cells / second
+    this.mode='crawl';                // crawl | drop | rise | dive
+    this.targetY=this.y;
+    this.inPlayerArea = row>=PLAYER_TOP;
+  }
+  update(dt, field){
+    const sp = this.speed*(this.inPlayerArea?1.5:1)*CELL; // px/s
+    if(this.mode==='dive'){
+      this.y+=360*dt;
+      this.row=Math.min(ROWS-1,Math.floor(this.y/CELL));
+      if(this.y>=(ROWS-1)*CELL+CELL/2){
+        this.y=(ROWS-1)*CELL+CELL/2; this.row=ROWS-1;
+        this.inPlayerArea=true; this.vdir=-1; this.mode='crawl';
+      }
+      return;
+    }
+    if(this.mode==='drop'||this.mode==='rise'){
+      const s=this.mode==='drop'?1:-1;
+      this.y+=s*sp*1.3*dt;
+      if((s>0&&this.y>=this.targetY)||(s<0&&this.y<=this.targetY)){
+        this.y=this.targetY; this.mode='crawl';
+      }
+      return;
+    }
+    // crawl: offscreen segments just march inward
+    if(this.x<-CELL||this.x>W+CELL){ this.x+=this.dir*sp*dt; return; }
+    const edgeX=this.x+this.dir*(CELL/2);
+    const colAhead=Math.floor(edgeX/CELL);
+    const off=colAhead<0||colAhead>=COLS;
+    const m=off?null:field.get(colAhead,this.row);
+    if(off||m){
+      if(m&&m.poisoned&&!this.inPlayerArea){ this.mode='dive'; return; }
+      const col=this.dir>0?colAhead-1:colAhead+1;
+      this.x=clamp(col,0,COLS-1)*CELL+CELL/2;
+      const minRow=this.inPlayerArea?PLAYER_TOP:0;
+      let tr;
+      if(this.vdir>0){ if(this.row<ROWS-1) tr=this.row+1; else { this.vdir=-1; tr=this.row-1; } }
+      else           { if(this.row>minRow) tr=this.row-1; else { this.vdir=1;  tr=this.row+1; } }
+      this.targetY=tr*CELL+CELL/2;
+      this.mode=tr>this.row?'drop':'rise';
+      this.row=tr;
+      this.dir*=-1;
+      if(this.row>=PLAYER_TOP) this.inPlayerArea=true;
+    } else {
+      this.x+=this.dir*sp*dt;
+    }
+  }
+}
+class Centipede {
+  constructor(segments){ this.segments=segments; }
+  update(dt, field){ for(const s of this.segments) s.update(dt,field); }
+  draw(g, t){
+    const frame=Math.floor(t*10)%2===0;
+    this.segments.forEach((s,i)=>{
+      const spr=i===0?Sprites.head:(frame?Sprites.bodyA:Sprites.bodyB);
+      g.drawImage(spr, Math.round(s.x-8), Math.round(s.y-8));
+    });
+  }
+}
+
+/* ============================================================
+   FLEA / SPIDER / SCORPION
+   ============================================================ */
+class Flea {
+  constructor(col){
+    this.x=col*CELL+CELL/2; this.y=-8; this.col=col;
+    this.hp=2; this.speed=280; this.lastRow=-1; this.dead=false; this.sT=0;
+  }
+  update(dt, field, fx){
+    this.y+=this.speed*dt;
+    this.sT-=dt; if(this.sT<=0){ fx.fleaTick(); this.sT=0.13; }
+    const r=Math.floor(this.y/CELL);
+    if(r!==this.lastRow){
+      this.lastRow=r;
+      if(r>=1&&r<ROWS && !field.get(this.col,r) && Math.random()<0.4)
+        field.set(this.col,r,{hp:4,poisoned:false});
+    }
+    if(this.y>PLAY_H+16) this.dead=true;
+  }
+  hit(){ this.hp--; this.speed=520; return this.hp<=0; }
+  draw(g){ g.drawImage(Sprites.flea,this.x-8,this.y-8); }
+}
+class Spider {
+  constructor(wave){
+    const side=Math.random()<0.5?-1:1;
+    this.x=side<0?-14:W+14;
+    this.y=rand((PLAYER_TOP-1)*CELL,PLAY_H-16);
+    const sp=Math.min(190+wave*12,300);
+    this.vx=-side*sp; this.vy=(Math.random()<0.5?-1:1)*sp*0.8;
+    this.yMin=(PLAYER_TOP-2)*CELL+8; this.yMax=PLAY_H-8;
+    this.flipT=0.4; this.dead=false;
+  }
+  update(dt, field, fx){
+    this.x+=this.vx*dt; this.y+=this.vy*dt;
+    if(this.y<this.yMin){ this.y=this.yMin; this.vy=Math.abs(this.vy); fx.spiderBoing(); }
+    if(this.y>this.yMax){ this.y=this.yMax; this.vy=-Math.abs(this.vy); fx.spiderBoing(); }
+    this.flipT-=dt;
+    if(this.flipT<=0){ this.flipT=rand(0.25,0.6); if(Math.random()<0.3){ this.vy*=-1; fx.spiderBoing(); } }
+    const c=Math.floor(this.x/CELL), r=Math.floor(this.y/CELL);
+    if(field.get(c,r)) field.remove(c,r); // eats mushrooms
+    if(this.x<-24||this.x>W+24) this.dead=true;
+  }
+  draw(g){ g.drawImage(Sprites.spider,this.x-8,this.y-8); }
+}
+class Scorpion {
+  constructor(){
+    const side=Math.random()<0.5?-1:1;
+    this.dir=-side;
+    this.x=side<0?-14:W+14;
+    this.row=randi(2,10);
+    this.y=this.row*CELL+CELL/2;
+    this.speed=150; this.dead=false; this.sT=0;
+  }
+  update(dt, field, fx){
+    this.x+=this.dir*this.speed*dt;
+    this.sT-=dt; if(this.sT<=0){ fx.scorpTick(); this.sT=0.3; }
+    for(const sx of [this.x-10,this.x,this.x+10]){
+      const c=Math.floor(sx/CELL), r=this.row;
+      const m=field.get(c,r);
+      if(m) m.poisoned=true;
+    }
+    if(this.x<-28||this.x>W+28) this.dead=true;
+  }
+  draw(g){ g.drawImage(Sprites.scorpion,this.x-12,this.y-8); }
+}
+
+/* ============================================================
+   ENEMY SPAWNER — flea / spider / scorpion / bonus heads
+   ============================================================ */
+class EnemySpawner {
+  constructor(game){ this.game=game; this.reset(); }
+  reset(){
+    this.fleaT=1.2;
+    this.spiderT=rand(9,15);
+    this.scorpT=rand(7,14);
+    this.headT=3.4;
+  }
+  update(dt){
+    const g=this.game;
+    // Flea: drops if player-area mushrooms below threshold
+    if(!g.flea){
+      this.fleaT-=dt;
+      if(this.fleaT<=0){
+        this.fleaT=0.8;
+        if(g.field.countInPlayerArea()<FLEA_THRESHOLD && Math.random()<0.6)
+          g.flea=new Flea(randi(0,COLS-1));
+      }
+    }
+    // Spider
+    if(!g.spider){
+      this.spiderT-=dt;
+      if(this.spiderT<=0){ g.spider=new Spider(g.wave); this.spiderT=Math.max(6,rand(12,18)-g.wave); }
+    }
+    // Scorpion (wave 2+)
+    if(g.wave>=2 && !g.scorpion){
+      this.scorpT-=dt;
+      if(this.scorpT<=0){ g.scorpion=new Scorpion(); this.scorpT=rand(9,18); }
+    }
+    // Bonus heads while centipede occupies the player area
+    if(g.anySegmentInPlayerArea()){
+      this.headT-=dt;
+      if(this.headT<=0){
+        this.headT=3.2;
+        if(g.totalSegments()<24){
+          const side=Math.random()<0.5;
+          const seg=new Segment(side?COLS-1:0, PLAYER_TOP, side?-1:1, g.waveSpeed*1.4);
+          seg.inPlayerArea=true;
+          g.centipedes.push(new Centipede([seg]));
+        }
+      }
+    } else this.headT=3.4;
+  }
+}
+
+/* ============================================================
+   GAME ENGINE — states, loop, collisions, scoring
+   ============================================================ */
+const DEFAULT_SCORES=[
+  {name:'EDY',score:15000},{name:'DON',score:12000},{name:'CEN',score:10000},
+  {name:'TIP',score:8000},{name:'EDE',score:6000}
+];
+
+class GameEngine {
+  constructor(canvas){
+    this.cv=canvas; this.g=canvas.getContext('2d');
+    this.g.imageSmoothingEnabled=false;
+    this.fx=new AudioFX();
+    this.field=new MushroomField();
+    this.player=new Player();
+    this.spawner=new EnemySpawner(this);
+    this.centipedes=[]; this.dart=null;
+    this.flea=null; this.spider=null; this.scorpion=null;
+    this.headQueue=[]; this.particles=[]; this.popups=[];
+    this.scores=store.get('centipede_hi', DEFAULT_SCORES);
+    this.hi=this.scores[0].score;
+    this.state='attract'; this.t=0; this.stateT=0;
+    this.score=0; this.lives=3; this.wave=1; this.nextExtra=EXTRA_LIFE_EVERY;
+    this.waveSpeed=6.5;
+    this.beatT=0; this.beatAlt=false;
+    this.paused=false; this.shake=0;
+    this.restoreList=[]; this.restoreIdx=0; this.restoreT=0;
+    this.nameEntry={name:'AAA',pos:0};
+    this.attractPedes=this.makeAttractPedes();
+  }
+
+  // ---------- wave / spawning ----------
+  makeAttractPedes(){
+    const segs=[];
+    for(let i=0;i<8;i++) segs.push({x:W/2+Math.cos(i*0.55)*120, y:120+Math.sin(i*0.55)*40});
+    return segs;
+  }
+  spawnWave(){
+    this.waveSpeed=Math.min(6.5+0.6*(this.wave-1),15);
+    Sprites.buildCentipede(CENT_PALETTES[(this.wave-1)%CENT_PALETTES.length]);
+    this.centipedes=[]; this.headQueue=[];
+    this.flea=this.spider=this.scorpion=null; this.dart=null;
+    const len=Math.max(12-(this.wave-1),4);
+    const segs=[];
+    for(let i=0;i<len;i++) segs.push(new Segment(-i, 0, 1, this.waveSpeed));
+    this.centipedes.push(new Centipede(segs));
+    const heads=Math.min(this.wave-1,8);
+    for(let i=0;i<heads;i++) this.headQueue.push({delay:1.2+i*1.2, side:i%2===0?1:-1});
+    this.spawner.reset();
+  }
+  startGame(){
+    this.fx.ensure();
+    this.score=0; this.lives=3; this.wave=1; this.nextExtra=EXTRA_LIFE_EVERY;
+    this.field.generate();
+    this.player.reset();
+    this.spawnWave();
+    this.particles=[]; this.popups=[];
+    this.state='playing'; this.stateT=0; this.paused=false;
+  }
+  totalSegments(){ return this.centipedes.reduce((n,c)=>n+c.segments.length,0); }
+  anySegmentInPlayerArea(){ return this.centipedes.some(c=>c.segments.some(s=>s.inPlayerArea)); }
+  addScore(n,x,y,color){
+    this.score+=n;
+    if(n>=100||n===SCORE.RESTORE) this.popups.push({x:x??W/2,y:y??PLAY_H/2,text:'+'+n,life:1,color:color||'#fff'});
+    if(this.score>=this.nextExtra){
+      this.lives++; this.nextExtra+=EXTRA_LIFE_EVERY;
+      this.fx.extraLife();
+      this.popups.push({x:this.player.x,y:this.player.y-20,text:'EXTRA LIFE!',life:1.6,color:'#4dff4d'});
+    }
+    if(this.score>this.hi) this.hi=this.score;
+  }
+
+  // ---------- death / restore ----------
+  startDeath(){
+    this.lives--;
+    this.player.alive=false;
+    this.fx.explosion();
+    this.shake=8;
+    for(let i=0;i<46;i++){
+      const a=rand(0,Math.PI*2), sp=rand(40,230);
+      this.particles.push({x:this.player.x,y:this.player.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+        life:rand(0.5,1.1),color:['#fff','#ff9f0a','#ff3b30','#00e5ff'][randi(0,3)],size:randi(1,3)});
+    }
+    this.dart=null;
+    this.restoreList=this.field.damagedList();
+    this.restoreIdx=0; this.restoreT=0;
+    this.state='dying'; this.stateT=0;
+  }
+  finishRespawn(){
+    this.flea=this.spider=this.scorpion=null;
+    this.spawnWave(); // rebuild centipede for current wave
+    this.player.reset(); this.player.invuln=2.5;
+    this.state='playing';
+  }
+
+  // ---------- collisions ----------
+  aabb(ax,ay,aw,ah,bx,by,bw,bh){
+    return Math.abs(ax-bx)*2<aw+bw && Math.abs(ay-by)*2<ah+bh;
+  }
+  handleDartCollisions(){
+    const d=this.dart; if(!d) return;
+    // mushrooms (tip cell + body cell)
+    for(const yy of [d.y-4,d.y]){
+      const c=Math.floor(d.x/CELL), r=Math.floor(yy/CELL);
+      if(this.field.get(c,r)){
+        const res=this.field.hit(c,r);
+        if(res==='destroyed'){ this.fx.shroomDie(); this.addScore(SCORE.SHROOM); }
+        else this.fx.shroomHit();
+        this.burst(c*CELL+8,r*CELL+8,'#ff3b5c',8);
+        d.dead=true; return;
+      }
+    }
+    // centipede segments
+    for(let ci=0;ci<this.centipedes.length;ci++){
+      const chain=this.centipedes[ci];
+      for(let si=0;si<chain.segments.length;si++){
+        const s=chain.segments[si];
+        if(this.aabb(d.x,d.y,3,10,s.x,s.y,14,14)){
+          this.fx.segHit();
+          this.addScore(si===0?SCORE.HEAD:SCORE.BODY, s.x, s.y, si===0?'#ffd60a':'#4dff4d');
+          this.burst(s.x,s.y,'#4dff4d',10);
+          const col=clamp(Math.round((s.x-CELL/2)/CELL),0,COLS-1);
+          if(!this.field.get(col,s.row) && s.row>=1) this.field.set(col,s.row,{hp:4,poisoned:false});
+          const tail=chain.segments.splice(si+1);
+          chain.segments.splice(si,1);
+          if(tail.length) this.centipedes.push(new Centipede(tail));
+          if(!chain.segments.length) this.centipedes.splice(ci,1);
+          d.dead=true; return;
+        }
+      }
+    }
+    // flea
+    if(this.flea && this.aabb(d.x,d.y,3,10,this.flea.x,this.flea.y,12,14)){
+      if(this.flea.hit()){ this.addScore(SCORE.FLEA,this.flea.x,this.flea.y,'#ff9f0a'); this.burst(this.flea.x,this.flea.y,'#ff9f0a',12); this.fx.fleaDie(); this.flea=null; }
+      else this.fx.shroomHit();
+      d.dead=true; return;
+    }
+    // spider (closer = more points)
+    if(this.spider && this.aabb(d.x,d.y,3,10,this.spider.x,this.spider.y,16,16)){
+      const dist=Math.hypot(this.spider.x-this.player.x,this.spider.y-this.player.y);
+      const pts=dist<70?900:dist<150?600:300;
+      this.addScore(pts,this.spider.x,this.spider.y,'#ff375f');
+      this.burst(this.spider.x,this.spider.y,'#ff375f',14);
+      this.fx.fleaDie(); this.spider=null;
+      d.dead=true; return;
+    }
+    // scorpion
+    if(this.scorpion && this.aabb(d.x,d.y,3,10,this.scorpion.x,this.scorpion.y,22,12)){
+      this.addScore(SCORE.SCORPION,this.scorpion.x,this.scorpion.y,'#bf5af2');
+      this.burst(this.scorpion.x,this.scorpion.y,'#bf5af2',14);
+      this.fx.fleaDie(); this.scorpion=null;
+      d.dead=true; return;
+    }
+  }
+  burst(x,y,color,n){
+    for(let i=0;i<n;i++){
+      const a=rand(0,Math.PI*2), sp=rand(30,140);
+      this.particles.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:rand(0.25,0.6),color,size:randi(1,2)});
+    }
+  }
+  playerHitCheck(){
+    if(!this.player.alive||this.player.invuln>0) return;
+    const p=this.player;
+    for(const c of this.centipedes)
+      for(const s of c.segments)
+        if(this.aabb(p.x,p.y,12,14,s.x,s.y,13,13)) return this.startDeath();
+    if(this.flea && this.aabb(p.x,p.y,12,14,this.flea.x,this.flea.y,12,14)) return this.startDeath();
+    if(this.spider && this.aabb(p.x,p.y,12,14,this.spider.x,this.spider.y,15,15)) return this.startDeath();
+    if(this.scorpion && this.aabb(p.x,p.y,12,14,this.scorpion.x,this.scorpion.y,22,12)) return this.startDeath();
+  }
+
+  // ---------- update ----------
+  update(dt, input){
+    this.t+=dt; this.stateT+=dt;
+    this.shake=Math.max(0,this.shake-dt*30);
+    // particles / popups always animate
+    this.particles=this.particles.filter(p=>{
+      p.life-=dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.vx*=0.98; p.vy*=0.98; return p.life>0;
+    });
+    this.popups=this.popups.filter(p=>{ p.life-=dt; p.y-=26*dt; return p.life>0; });
+
+    switch(this.state){
+      case 'playing': {
+        if(this.paused) return;
+        // queued bonus heads from the top
+        for(const h of this.headQueue){
+          h.delay-=dt;
+          if(h.delay<=0){
+            const seg=new Segment(h.side>0?-1:COLS, 0, h.side, this.waveSpeed);
+            this.centipedes.push(new Centipede([seg]));
+          }
+        }
+        this.headQueue=this.headQueue.filter(h=>h.delay>0);
+
+        this.player.update(dt,input,this);
+        if(this.dart){ this.dart.update(dt); if(this.dart.dead) this.dart=null; else this.handleDartCollisions(); if(this.dart&&this.dart.dead) this.dart=null; }
+        for(const c of this.centipedes) c.update(dt,this.field);
+        this.spawner.update(dt);
+        if(this.flea){ this.flea.update(dt,this.field,this.fx); if(this.flea.dead) this.flea=null; }
+        if(this.spider){ this.spider.update(dt,this.field,this.fx); if(this.spider&&this.spider.dead) this.spider=null; }
+        if(this.scorpion){ this.scorpion.update(dt,this.field,this.fx); if(this.scorpion&&this.scorpion.dead) this.scorpion=null; }
+        this.playerHitCheck();
+        if(this.state!=='playing') break;
+
+        // signature movement beat
+        if(this.totalSegments()>0){
+          this.beatT-=dt;
+          if(this.beatT<=0){
+            this.beatAlt=!this.beatAlt; this.fx.beat(this.beatAlt);
+            this.beatT=clamp(0.42-this.waveSpeed*0.012,0.09,0.42);
+          }
+        }
+        // wave cleared?
+        if(this.totalSegments()===0 && this.headQueue.length===0){
+          this.addScore(100*this.wave,W/2,PLAY_H/2,'#30f2f2');
+          this.fx.waveClear();
+          this.state='waveclear'; this.stateT=0;
+        }
+        break;
+      }
+      case 'waveclear':
+        if(this.stateT>1.8){
+          this.wave++; this.field.clearPoison();
+          this.spawnWave();
+          this.state='playing'; this.stateT=0;
+        }
+        break;
+      case 'dying': {
+        if(this.stateT>0.9){
+          this.restoreT-=dt;
+          if(this.restoreIdx<this.restoreList.length && this.restoreT<=0){
+            this.restoreT=0.045;
+            const m=this.restoreList[this.restoreIdx++];
+            const mm=this.field.get(m.c,m.r);
+            if(mm) mm.hp=4;
+            this.fx.restoreTick();
+            this.addScore(SCORE.RESTORE,m.c*CELL+8,m.r*CELL+8,'#ffd166');
+            this.burst(m.c*CELL+8,m.r*CELL+8,'#ffd166',4);
+          }
+          if(this.restoreIdx>=this.restoreList.length){
+            if(this.lives>0) this.finishRespawn();
+            else { this.state='gameover'; this.stateT=0; }
+          }
+        }
+        break;
+      }
+      case 'gameover':
+        if(this.stateT>2.4){
+          if(this.score>0 && (this.scores.length<5 || this.score>this.scores[this.scores.length-1].score)){
+            this.state='entername'; this.stateT=0; this.nameEntry={name:'AAA',pos:0};
+          } else { this.state='scores'; this.stateT=0; }
+        }
+        break;
+      case 'scores':
+        if(this.stateT>8) { this.state='attract'; this.stateT=0; }
+        break;
+      case 'attract': {
+        const sp=60*dt;
+        this.attractPedes.forEach((s,i)=>{
+          s.x+=sp; if(s.x>W+20) s.x=-20-i*4;
+          s.y=150+Math.sin(this.t*2+i*0.55)*36;
+        });
+        break;
+      }
+    }
+  }
+
+  // ---------- render ----------
+  text(str,x,y,size,color,align='center'){
+    const g=this.g;
+    g.fillStyle=color;
+    g.font=`bold ${size}px "Courier New", monospace`;
+    g.textAlign=align; g.textBaseline='top';
+    g.fillText(str,x,y);
+  }
+  drawPlayfield(g){
+    g.save();
+    g.translate(this.shake?rand(-this.shake,this.shake):0, this.shake?rand(-this.shake,this.shake):0);
+    this.field.draw(g);
+    for(const c of this.centipedes) c.draw(g,this.t);
+    if(this.flea) this.flea.draw(g);
+    if(this.spider) this.spider.draw(g);
+    if(this.scorpion) this.scorpion.draw(g);
+    if(this.dart) this.dart.draw(g);
+    this.player.draw(g,this.t);
+    for(const p of this.particles){ g.globalAlpha=clamp(p.life*2,0,1); g.fillStyle=p.color; g.fillRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size); }
+    g.globalAlpha=1;
+    for(const p of this.popups){ g.globalAlpha=clamp(p.life,0,1); this.text(p.text,p.x,p.y-6,10,p.color); }
+    g.globalAlpha=1;
+    g.restore();
+  }
+  drawHUD(g){
+    g.fillStyle='#000'; g.fillRect(0,0,W,HUD);
+    g.fillStyle='#0f3'; g.fillRect(0,HUD-1,W,1);
+    this.text('SCORE '+String(this.score).padStart(6,'0'),8,10,12,'#fff','left');
+    this.text('HI '+String(this.hi).padStart(6,'0'),W/2,10,12,'#ff9f0a');
+    this.text('W'+this.wave,W-92,10,12,'#30f2f2');
+    for(let i=0;i<Math.min(this.lives,6);i++) g.drawImage(Sprites.player,W-24-i*14,9);
+    if(this.fx.muted) this.text('MUTE',W/2,22,8,'#666');
+  }
+  drawScoreTable(g,y){
+    this.text('-- HIGH SCORES --',W/2,y,14,'#ff9f0a');
+    this.scores.forEach((s,i)=>{
+      this.text(`${i+1}. ${s.name}  ${String(s.score).padStart(6,'0')}`,W/2,y+24+i*20,12,i===0?'#ffd60a':'#fff');
+    });
+  }
+  render(){
+    const g=this.g;
+    g.fillStyle='#000'; g.fillRect(0,0,W,H);
+    this.drawHUD(g);
+    g.save(); g.translate(0,HUD);
+
+    switch(this.state){
+      case 'attract': {
+        this.text('CENTIPEDE',W/2,60,34,'#4dff4d');
+        this.text('A RETRO ARCADE HOMAGE',W/2,100,10,'#888');
+        for(const s of this.attractPedes) g.drawImage(Sprites.bodyA||Sprites.player, 0,0); // placeholder safe
+        if(Sprites.bodyA) this.attractPedes.forEach((s,i)=>g.drawImage(i===0?Sprites.head:Sprites.bodyA,s.x-8,s.y-8));
+        if(Math.floor(this.t*2)%2===0) this.text('PRESS ENTER OR CLICK TO START',W/2,240,13,'#fff');
+        this.text('ARROWS / WASD : MOVE      SPACE : FIRE',W/2,280,10,'#0af');
+        this.text('MOUSE / TOUCH : TRACK + HOLD TO FIRE',W/2,296,10,'#0af');
+        this.text('P : PAUSE     M : MUTE',W/2,312,10,'#0af');
+        this.drawScoreTable(g,350);
+        break;
+      }
+      case 'playing':
+        this.drawPlayfield(g);
+        if(this.paused){
+          g.fillStyle='rgba(0,0,0,0.6)'; g.fillRect(0,0,W,PLAY_H);
+          this.text('PAUSED',W/2,PLAY_H/2-20,24,'#fff');
+          this.text('PRESS P TO RESUME',W/2,PLAY_H/2+14,11,'#aaa');
+        }
+        break;
+      case 'waveclear':
+        this.drawPlayfield(g);
+        this.text(`WAVE ${this.wave} CLEAR!`,W/2,PLAY_H/2-20,22,'#30f2f2');
+        this.text('BONUS +'+(100*this.wave),W/2,PLAY_H/2+12,13,'#ffd60a');
+        break;
+      case 'dying':
+        this.drawPlayfield(g);
+        if(this.stateT<0.9) this.text('OUCH!',W/2,PLAY_H/2-60,20,'#ff3b30');
+        else if(this.restoreIdx<this.restoreList.length)
+          this.text('RESTORING MUSHROOMS...',W/2,40,12,'#ffd166');
+        break;
+      case 'gameover':
+        this.drawPlayfield(g);
+        this.text('GAME OVER',W/2,PLAY_H/2-24,28,'#ff3b30');
+        this.text('FINAL SCORE '+this.score,W/2,PLAY_H/2+16,13,'#fff');
+        break;
+      case 'entername': {
+        this.drawPlayfield(g);
+        g.fillStyle='rgba(0,0,0,0.7)'; g.fillRect(0,0,W,PLAY_H);
+        this.text('NEW HIGH SCORE!',W/2,120,20,'#ffd60a');
+        this.text('ENTER YOUR INITIALS',W/2,152,12,'#fff');
+        const n=this.nameEntry;
+        for(let i=0;i<3;i++){
+          const ch=n.name[i]||'_';
+          this.text(ch,W/2-30+i*30,190,26,i===n.pos?'#4dff4d':'#fff');
+          if(i===n.pos && Math.floor(this.t*3)%2===0) g.fillRect(W/2-30+i*30-10,222,20,2), g.fillStyle='#4dff4d';
+        }
+        this.text('TYPE LETTERS  |  UP/DOWN CHANGE',W/2,250,10,'#0af');
+        this.text('ENTER / CLICK : CONFIRM',W/2,266,10,'#0af');
+        break;
+      }
+      case 'scores':
+        this.drawScoreTable(g,150);
+        this.text('PRESS ENTER TO CONTINUE',W/2,330,11,Math.floor(this.t*2)%2?'#fff':'#888');
+        break;
+    }
+    g.restore();
+  }
+
+  // ---------- high score entry ----------
+  confirmName(){
+    const name=this.nameEntry.name.replace(/[^A-Z0-9]/gi,'').padEnd(3,'A').slice(0,3).toUpperCase();
+    this.scores.push({name,score:this.score});
+    this.scores.sort((a,b)=>b.score-a.score);
+    this.scores=this.scores.slice(0,5);
+    store.set('centipede_hi',this.scores);
+    this.fx.uiTick();
+    this.state='scores'; this.stateT=0;
+  }
+  nameKey(e){
+    const n=this.nameEntry;
+    if(/^[a-z0-9]$/i.test(e.key)){
+      const arr=n.name.split(''); arr[n.pos]=e.key.toUpperCase();
+      n.name=arr.join(''); n.pos=Math.min(2,n.pos+1); this.fx.uiTick();
+    } else if(e.key==='Backspace'){ n.pos=Math.max(0,n.pos-1); }
+    else if(e.key==='ArrowLeft'){ n.pos=Math.max(0,n.pos-1); this.fx.uiTick(); }
+    else if(e.key==='ArrowRight'){ n.pos=Math.min(2,n.pos+1); this.fx.uiTick(); }
+    else if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+      let code=n.name.charCodeAt(n.pos); code=isNaN(code)?65:code;
+      code+= e.key==='ArrowUp'?1:-1;
+      if(code<65)code=90; if(code>90)code=65;
+      const arr=n.name.split(''); arr[n.pos]=String.fromCharCode(code);
+      n.name=arr.join(''); this.fx.uiTick();
+    }
+    else if(e.key==='Enter'||e.key===' '){ this.confirmName(); }
+  }
+}
+
+/* ============================================================
+   INPUT
+   ============================================================ */
+function setupInput(game){
+  const input={left:false,right:false,up:false,down:false,firing:false,pointerActive:false,px:W/2,py:PLAY_H-24};
+  const keyMap={ArrowLeft:'left',KeyA:'left',ArrowRight:'right',KeyD:'right',
+                ArrowUp:'up',KeyW:'up',ArrowDown:'down',KeyS:'down'};
+  window.addEventListener('keydown',e=>{
+    if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+    game.fx.ensure();
+    if(keyMap[e.code]) input[keyMap[e.code]]=true;
+    if(e.code==='Space') input.firing=true;
+    if(e.code==='KeyM') game.fx.toggleMute();
+    if(e.code==='KeyP' && game.state==='playing') game.paused=!game.paused;
+    if(game.state==='entername'){ game.nameKey(e); return; }
+    if(e.key==='Enter'){
+      if(game.state==='attract') game.startGame();
+      else if(game.state==='scores'){ game.state='attract'; game.stateT=0; }
+    }
+  });
+  window.addEventListener('keyup',e=>{
+    if(keyMap[e.code]) input[keyMap[e.code]]=false;
+    if(e.code==='Space') input.firing=false;
+  });
+  const toGame=e=>{
+    const r=game.cv.getBoundingClientRect();
+    input.px=(e.clientX-r.left)*(game.cv.width/r.width);
+    input.py=(e.clientY-r.top)*(game.cv.height/r.height)-HUD;
+  };
+  game.cv.addEventListener('pointermove',e=>{ toGame(e); input.pointerActive=true; });
+  game.cv.addEventListener('pointerdown',e=>{
+    e.preventDefault(); game.fx.ensure(); toGame(e);
+    input.pointerActive=true; input.firing=true;
+    if(game.state==='attract') game.startGame();
+    else if(game.state==='scores'){ game.state='attract'; game.stateT=0; }
+    else if(game.state==='entername') game.confirmName();
+  });
+  window.addEventListener('pointerup',()=>{ input.firing=false; });
+  game.cv.addEventListener('contextmenu',e=>e.preventDefault());
+  return input;
+}
+
+/* ============================================================
+   BOOT + MAIN LOOP
+   ============================================================ */
+Sprites.init();
+Sprites.buildCentipede(CENT_PALETTES[0]);
+const game=new GameEngine(document.getElementById('game'));
+const input=setupInput(game);
+
+let last=performance.now();
+function loop(now){
+  const dt=Math.min((now-last)/1000,0.05); // clamp for frame-rate independence
+  last=now;
+  game.update(dt,input);
+  game.render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

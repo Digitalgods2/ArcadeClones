@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<link rel="icon" href="data:,">
+<title>MISSILE COMMAND — Single-File Arcade Clone</title>
+<style>
+  /* ==================================================================
+     CSS — presentation shell only. The game itself is 100% canvas.
+     ================================================================== */
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+
+  /* Letterboxed 4:3 stage: as large as the window allows, always 4:3. */
+  #frame {
+    position: relative;
+    width:  min(100vw, calc(100vh * 4 / 3));
+    height: min(100vh, calc(100vw * 3 / 4));
+  }
+  canvas {
+    width: 100%; height: 100%; display: block;
+    background: #000;
+    cursor: none;                 /* we draw our own crosshair */
+    touch-action: none;           /* required for pointer-based touch play */
+    user-select: none; -webkit-user-select: none;
+  }
+  /* Pure-CSS CRT garnish: scanlines + vignette (no image assets). */
+  #frame::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45) 100%),
+      repeating-linear-gradient(to bottom, rgba(0,0,0,.16) 0 1px, transparent 1px 3px);
+  }
+</style>
+</head>
+<body>
+<style>
+  #arcade-menu-button{all:unset;box-sizing:border-box;position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));z-index:9999;display:flex;align-items:center;gap:9px;padding:9px 11px;border:2px solid #ff3cac;border-radius:4px;background:rgba(3,3,12,.88);box-shadow:0 0 0 2px #050505,0 0 16px rgba(255,60,172,.72),inset 0 0 12px rgba(0,229,255,.12);color:#fff36a;font:700 11px/1 "Courier New",monospace;letter-spacing:.08em;text-shadow:0 0 7px #fff36a;cursor:pointer;opacity:.78;transition:opacity .15s,transform .15s,box-shadow .15s}
+  #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
+  #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
+</style>
+<button id="arcade-menu-button" type="button" aria-label="Exit Missile Command and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<script>
+(() => {
+  const exitToArcade = () => window.location.assign('menu.html');
+  document.getElementById('arcade-menu-button').addEventListener('click', event => { event.stopPropagation(); exitToArcade(); });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      event.preventDefault(); event.stopImmediatePropagation(); exitToArcade();
+    }
+  }, { capture: true });
+})();
+</script>
+<div id="frame"><canvas id="game"></canvas></div>
+
+<script>
+'use strict';
+/* ================================================================================
+   MISSILE COMMAND — a faithful single-file tribute to the 1980 arcade classic
+   --------------------------------------------------------------------------------
+   ARCHITECTURE
+   • Fixed 800×600 logical world; canvas backing store scales with devicePixelRatio
+     so vectors stay crisp at any window size (CSS keeps the 4:3 letterbox).
+   • requestAnimationFrame loop with clamped delta-time → identical game speed
+     on 60 Hz, 120 Hz, 144 Hz+ displays and after tab-switch hitches.
+   • All sound effects synthesized live with the Web Audio API (oscillators +
+     filtered noise). AudioContext is created/resumed on the first user gesture,
+     per browser autoplay policy.
+   • State machine: title → intermission → playing → bonus → (next wave | THE END)
+   • Classic rules implemented:
+       - 3 batteries × 10 missiles, center battery fires faster (arcade behavior)
+       - A/S/D or 1/2/3 select a battery; click fires the nearest ready battery
+       - Explosions grow → hold → shrink; they destroy anything hostile they touch
+       - ICBMs, evasive smart bombs, MIRVs, bombers and satellites
+       - Point multiplier ×1..×6 (doubles every two waves)
+       - End-of-wave bonus for unused missiles & surviving cities
+       - One city rebuilt per 10 000 points
+       - Game ends only when all six cities are gone → red "THE END"
+   ================================================================================ */
+
+/* ------------------------------------------------------------------ *
+ * 0. CONSTANTS, PRNG, SMALL HELPERS                                  *
+ * ------------------------------------------------------------------ */
+const GAME_W = 800, GAME_H = 600;        // logical resolution (classic 4:3)
+const GROUND_Y = 548;                    // top edge of the terrain
+const CITY_XS  = [150, 225, 300, 500, 575, 650]; // two groups of three
+const BASE_XS  = [60, 400, 740];         // left / center / right batteries
+const MAX_AMMO = 10;
+const P_SPEED        = 500;              // side-battery counter-missile px/s
+const P_SPEED_CENTER = 760;              // center battery is faster (arcade)
+const CITY_BONUS_EVERY = 10000;          // rebuild threshold
+// Explosions strobe through these colors, like the original hardware:
+const EX_COLS = ['#ffffff', '#ffe14d', '#ff9500', '#ff3b30', '#ff6ac1'];
+
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+
+// Deterministic PRNG (mulberry32) so layouts/terrain are stable run-to-run.
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng  = mulberry32(0x5EED);
+const rand = (a = 1, b) => b === undefined ? rng() * a : a + rng() * (b - a);
+const fmt  = n => String(Math.max(0, Math.floor(n))).padStart(6, '0');
+
+/* ------------------------------------------------------------------ *
+ * 1. WAVE COLOR PALETTES (cycle every two waves: cyan/magenta/       *
+ *    yellow/red motif, like the arcade's level color swaps)          *
+ * ------------------------------------------------------------------ */
+const PALETTES = [
+  { sky:'#030312', ground:'#2745d6', groundTop:'#8fa2ff', city:'#1fd7ff', base:'#ffe14d',
+    friendly:'#4dfff3', enemy:'#ff3b30', smart:'#ff6ac1', flyer:'#c86bff',
+    cross:'#4dfff3', text:'#ffffff', accent:'#ffe14d' },                 // waves 1-2
+  { sky:'#0e0210', ground:'#a112c8', groundTop:'#f29dff', city:'#ffd23f', base:'#1fd7ff',
+    friendly:'#7dff4d', enemy:'#ff9500', smart:'#4dfff3', flyer:'#ffe14d',
+    cross:'#7dff4d', text:'#ffffff', accent:'#ff9df5' },                 // waves 3-4
+  { sky:'#0a0801', ground:'#c89a12', groundTop:'#fff0a8', city:'#7dff4d', base:'#ff6ac1',
+    friendly:'#1fd7ff', enemy:'#ff3b30', smart:'#c86bff', flyer:'#4dfff3',
+    cross:'#1fd7ff', text:'#ffffff', accent:'#ffd23f' },                 // waves 5-6
+  { sky:'#0f0202', ground:'#c8221a', groundTop:'#ff9d93', city:'#ffe14d', base:'#4dfff3',
+    friendly:'#ffffff', enemy:'#ff9500', smart:'#7dff4d', flyer:'#ff6ac1',
+    cross:'#ffffff', text:'#ffffff', accent:'#ff6a5e' },                 // waves 7-8+
+];
+const pal = () => PALETTES[Math.floor((G.wave - 1) / 2) % PALETTES.length];
+
+// Twinkling starfield (generated once).
+const STARS = Array.from({ length: 70 }, () => ({
+  x: rand(0, GAME_W), y: rand(0, GROUND_Y - 60),
+  tw: rand(0.5, 2.2), ph: rand(0, Math.PI * 2), s: rng() < 0.2 ? 2 : 1
+}));
+
+/* ------------------------------------------------------------------ *
+ * 2. AUDIO — tiny synth built on the Web Audio API                   *
+ * ------------------------------------------------------------------ */
+const Sfx = {
+  ctx: null, master: null, noiseBuf: null, active: 0, maxVoices: 24,
+
+  init() {
+    if (this.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.5;
+    this.master.connect(this.ctx.destination);
+    // One second of white noise, reused by every percussive sound.
+    const len = this.ctx.sampleRate;
+    this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = this.noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  },
+  // Browsers require a user gesture before audio may start.
+  unlock() { this.init(); if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); },
+  ok()     { return this.ctx && !G.muted && this.ctx.state === 'running'; },
+
+  // Generic pitched blip with optional frequency glide.
+  tone({ f0 = 440, f1 = f0, dur = 0.1, type = 'square', vol = 0.2, delay = 0 } = {}) {
+    if (!this.ok() || this.active > this.maxVoices) return;
+    const t = this.ctx.currentTime + delay;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(Math.max(1, f0), t);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur); // exp ramp can't hit 0
+    o.connect(g); g.connect(this.master);
+    o.start(t); o.stop(t + dur + 0.05);
+    this.active++; o.onended = () => this.active--;
+  },
+  // Generic filtered-noise burst (explosions, rumbles).
+  noise({ dur = 0.4, vol = 0.3, f0 = 1200, f1 = 120, q = 0.7, delay = 0 } = {}) {
+    if (!this.ok() || this.active > this.maxVoices) return;
+    const t = this.ctx.currentTime + delay;
+    const s = this.ctx.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
+    const fl = this.ctx.createBiquadFilter(); fl.type = 'lowpass'; fl.Q.value = q;
+    fl.frequency.setValueAtTime(f0, t);
+    fl.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    s.connect(fl); fl.connect(g); g.connect(this.master);
+    s.start(t); s.stop(t + dur + 0.05);
+    this.active++; s.onended = () => this.active--;
+  },
+
+  // ---- named sound effects -------------------------------------
+  launch()   { this.tone({ f0: 820, f1: 140, dur: 0.28, type: 'sawtooth', vol: 0.22 }); },
+  deny()     { this.tone({ f0: 150, dur: 0.07, type: 'square',  vol: 0.15 }); },
+  boom()     { this.noise({ dur: 0.45, vol: 0.32, f0: 1000, f1: 90 });
+               this.tone({ f0: 200, f1: 50, dur: 0.3, type: 'triangle', vol: 0.2 }); },
+  chain()    { this.noise({ dur: 0.25, vol: 0.2, f0: 1600, f1: 200 });
+               this.tone({ f0: 1250, f1: 320, dur: 0.14, type: 'square', vol: 0.14 }); },
+  smartDie() { this.tone({ f0: 1600, f1: 200, dur: 0.25, type: 'square', vol: 0.18 });
+               this.noise({ dur: 0.3, vol: 0.2, f0: 1400, f1: 150 }); },
+  flyerDie() { this.tone({ f0: 900, f1: 150, dur: 0.2, type: 'sawtooth', vol: 0.2 });
+               this.noise({ dur: 0.3, vol: 0.22, f0: 1200, f1: 140 }); },
+  cityDie()  { this.noise({ dur: 0.9, vol: 0.5, f0: 800, f1: 50 });
+               this.tone({ f0: 110, f1: 35, dur: 0.8, type: 'sine', vol: 0.4 }); },
+  baseDie()  { this.noise({ dur: 0.7, vol: 0.45, f0: 900, f1: 60 });
+               this.tone({ f0: 90, f1: 30, dur: 0.6, type: 'square', vol: 0.25 }); },
+  split()    { this.tone({ f0: 600, f1: 1500, dur: 0.12, type: 'square', vol: 0.12 }); },
+  tick()     { this.tone({ f0: 1150, dur: 0.035, type: 'square', vol: 0.09 }); },
+  cityBonus(){ this.tone({ f0: 700, dur: 0.08, type: 'square', vol: 0.12 });
+               this.tone({ f0: 1050, dur: 0.1, type: 'square', vol: 0.12, delay: 0.07 }); },
+  rebuild()  { [523, 659, 784, 1046].forEach((f, i) =>
+                 this.tone({ f0: f, dur: 0.12, type: 'square', vol: 0.14, delay: i * 0.09 })); },
+  waveStart(){ [392, 523, 659, 784].forEach((f, i) =>
+                 this.tone({ f0: f, dur: 0.1, type: 'square', vol: 0.13, delay: i * 0.08 })); },
+  theEnd()   { this.noise({ dur: 2.2, vol: 0.4, f0: 500, f1: 40 });
+               [330, 262, 196, 131, 98].forEach((f, i) =>
+                 this.tone({ f0: f, f1: f * 0.9, dur: 0.5, type: 'sawtooth', vol: 0.2, delay: i * 0.35 })); }
+};
+
+/* ------------------------------------------------------------------ *
+ * 3. CANVAS SETUP & RESOLUTION-INDEPENDENT SCALING                   *
+ * ------------------------------------------------------------------ */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const r = canvas.getBoundingClientRect();
+  const w = Math.max(1, Math.round(r.width * dpr));
+  const h = Math.max(1, Math.round(r.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+/* ------------------------------------------------------------------ *
+ * 4. GAME STATE                                                      *
+ * ------------------------------------------------------------------ */
+function loadHi() { try { return Math.max(0, parseInt(localStorage.getItem('mc_hi'), 10) || 0); } catch (e) { return 0; } }
+function saveHi() { try { localStorage.setItem('mc_hi', String(G.hi)); } catch (e) { /* storage unavailable — fine */ } }
+
+const G = {
+  state: 'title',            // title | inter | playing | bonus | over
+  time: 0, paused: false, muted: false,
+  wave: 1, score: 0, hi: loadHi(), mult: 1, nextCityAt: CITY_BONUS_EVERY,
+  cities: [], bases: [],
+  pMissiles: [], eMissiles: [], explosions: [], flyers: [], popups: [],
+  spawnQueue: [], spawnTimer: 0, spawnInterval: 1.4, waveTime: 0, flyerPlan: [], spec: null,
+  shake: 0, fireCd: 0,
+  inter: { t: 0 }, bonus: null, over: { t: 0, boom: 0 },
+  titleFx: [], titleTimer: 0
+};
+
+const cross = { x: GAME_W / 2, y: GAME_H / 2 };  // player crosshair
+
+/* --- entity factories ------------------------------------------- */
+function makeCityLayout(seed) {
+  const r = mulberry32(4242 + seed * 97);
+  const bl = []; let x = -20;
+  while (x < 14 && bl.length < 6) {
+    const w = 5 + ((r() * 6) | 0), h = 9 + ((r() * 16) | 0);
+    bl.push({ dx: x, w, h }); x += w + 1;
+  }
+  return bl;
+}
+function makeCities() { return CITY_XS.map((x, i) => ({ x, alive: true, flash: 0, layout: makeCityLayout(i) })); }
+function makeBases()  { return BASE_XS.map(x => ({ x, alive: true, ammo: MAX_AMMO, flash: 0 })); }
+
+// Expanding → holding → shrinking circular blast. Anything hostile
+// caught inside the circle is destroyed (chain reactions included).
+class Explosion {
+  constructor(x, y, maxR = 40) {
+    this.x = x; this.y = y; this.maxR = maxR; this.r = 0;
+    this.phase = 0; this.t = 0; this.dead = false; this.seed = (rng() * 8) | 0;
+  }
+  update(dt) {
+    this.t += dt;
+    if (this.phase === 0) {                    // grow
+      this.r = this.maxR * Math.min(1, this.t / 0.45);
+      if (this.t >= 0.45) { this.phase = 1; this.t = 0; this.r = this.maxR; }
+    } else if (this.phase === 1) {             // hold
+      if (this.t >= 0.60) { this.phase = 2; this.t = 0; }
+    } else {                                   // contract
+      this.r = this.maxR * Math.max(0, 1 - this.t / 0.35);
+      if (this.t >= 0.35) this.dead = true;
+    }
+  }
+}
+function addExplosion(x, y, maxR) {
+  if (G.explosions.length < 48) G.explosions.push(new Explosion(x, y, maxR)); // safety cap
+}
+
+/* ------------------------------------------------------------------ *
+ * 5. WAVES & SPAWNING                                                *
+ * ------------------------------------------------------------------ */
+function getWaveSpec(n) {
+  return {
+    mult:       Math.min(Math.ceil(n / 2), 6),               // ×1,×1,×2,×2,…,×6
+    missiles:   Math.min(12 + (n - 1) * 2, 30),
+    smart:      n >= 4 ? Math.min(1 + ((n - 4) >> 1), 4) : 0,
+    speed:      Math.min(60 + (n - 1) * 14, 250),
+    interval:   Math.max(1.55 - n * 0.11, 0.42),
+    mirvChance: n >= 6 ? Math.min(0.08 + 0.05 * (n - 6), 0.35) : 0,
+    bomber:     n >= 2, satellite: n >= 5, extraBomber: n >= 8
+  };
+}
+function buildQueue(s) {
+  const q = [];
+  for (let i = 0; i < s.missiles; i++) q.push('icbm');
+  for (let i = 0; i < s.smart; i++)    q.push('smart');
+  for (let i = q.length - 1; i > 0; i--) {                    // Fisher–Yates
+    const j = (rng() * (i + 1)) | 0; [q[i], q[j]] = [q[j], q[i]];
+  }
+  return q;
+}
+function planFlyers(s) {
+  const p = [];
+  if (s.bomber)      p.push({ t: rand(3, 7),   type: 'bomber',    done: false });
+  if (s.satellite)   p.push({ t: rand(8, 14),  type: 'satellite', done: false });
+  if (s.extraBomber) p.push({ t: rand(14, 20), type: 'bomber',    done: false });
+  return p;
+}
+// Pick a random living city or battery; fall back to bare ground.
+function pickTarget() {
+  const opts = [];
+  for (const c of G.cities) if (c.alive) opts.push({ x: c.x, y: GROUND_Y - 6 });
+  for (const b of G.bases)  if (b.alive) opts.push({ x: b.x, y: GROUND_Y - 8 });
+  return opts.length ? opts[(rng() * opts.length) | 0]
+                     : { x: rand(40, GAME_W - 40), y: GROUND_Y - 4 };
+}
+function spawnEnemy(kind, opts = {}) {
+  const s = G.spec || getWaveSpec(G.wave);
+  const sx = opts.sx ?? rand(0, GAME_W), sy = opts.sy ?? -10;
+  let tx, ty;
+  if (opts.tx !== undefined) { tx = opts.tx; ty = opts.ty; }
+  else { const t = pickTarget(); tx = t.x + rand(-6, 6); ty = t.y; }
+  const speed = (opts.speed ?? s.speed) * rand(0.9, 1.1) * (kind === 'smart' ? 1.12 : 1);
+  const dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy) || 1;
+  G.eMissiles.push({
+    kind, sx, sy, x: sx, y: sy, tx, ty, speed,
+    vx: dx / d * speed, vy: dy / d * speed, distLeft: d, dead: false,
+    mirv: (kind === 'icbm' && !opts.noMirv && s.mirvChance && rng() < s.mirvChance)
+        ? { splitY: rand(150, 290), n: 2 + ((rng() * 2) | 0) } : null
+  });
+}
+function spawnFlyer(type) {
+  const dir = rng() < 0.5 ? 1 : -1;
+  G.flyers.push({
+    type, dir,
+    x: dir > 0 ? -50 : GAME_W + 50,
+    y: type === 'bomber' ? rand(110, 190) : rand(60, 110),
+    vx: dir * (type === 'bomber' ? 55 + G.wave * 5 : 105 + G.wave * 6),
+    dropTimer: rand(1.5, 3), drops: 3, dead: false
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * 6. STATE TRANSITIONS                                               *
+ * ------------------------------------------------------------------ */
+function clearArrays() {
+  G.pMissiles = []; G.eMissiles = []; G.explosions = [];
+  G.flyers = []; G.popups = [];
+}
+function startGame() {
+  G.score = 0; G.wave = 1; G.nextCityAt = CITY_BONUS_EVERY;
+  G.cities = makeCities(); G.bases = makeBases();
+  clearArrays();
+  enterIntermission();
+}
+function enterIntermission() {
+  G.bases.forEach(b => { b.alive = true; b.ammo = MAX_AMMO; }); // batteries rebuilt each wave
+  G.mult = getWaveSpec(G.wave).mult;
+  G.state = 'inter'; G.inter.t = 2.4;
+  Sfx.waveStart();
+}
+function startWave() {
+  const s = getWaveSpec(G.wave);
+  G.spec = s; G.mult = s.mult;
+  G.spawnQueue = buildQueue(s);
+  G.spawnInterval = s.interval; G.spawnTimer = 1.2; G.waveTime = 0;
+  G.flyerPlan = planFlyers(s);
+  G.state = 'playing';
+}
+function enterBonus() {
+  G.state = 'bonus';
+  G.bonus = { phase: 'start', timer: 1.0, cityIdx: -1 };
+}
+function finishWave() {
+  // Classic rule: one destroyed city rebuilt per 10 000 points earned.
+  while (G.score >= G.nextCityAt) {
+    const c = G.cities.find(c => !c.alive);
+    if (c) {
+      c.alive = true; c.flash = 1;
+      G.popups.push({ x: c.x, y: GROUND_Y - 44, text: 'CITY!', t: 1.4 });
+      Sfx.rebuild();
+    }
+    G.nextCityAt += CITY_BONUS_EVERY;
+  }
+  saveHi();
+  G.bonus = null;
+  if (G.cities.every(c => !c.alive)) enterGameOver();
+  else { G.wave++; enterIntermission(); }
+}
+function enterGameOver() {
+  G.state = 'over'; G.over = { t: 0, boom: 0 };
+  saveHi();
+  Sfx.theEnd();
+}
+
+/* ------------------------------------------------------------------ *
+ * 7. FIRING                                                          *
+ * ------------------------------------------------------------------ */
+function fire(i) {
+  if (G.state !== 'playing' || G.paused || G.fireCd > 0) return;
+  const b = G.bases[i];
+  if (!b.alive || b.ammo <= 0) { Sfx.deny(); return; }   // dead or dry battery
+  b.ammo--; b.flash = 0.3; G.fireCd = 0.12;
+  const sx = b.x, sy = GROUND_Y - 26;
+  const tx = clamp(cross.x, 0, GAME_W), ty = clamp(cross.y, 0, GROUND_Y - 8);
+  const spd = i === 1 ? P_SPEED_CENTER : P_SPEED;
+  const dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy) || 1;
+  G.pMissiles.push({ sx, sy, x: sx, y: sy, tx, ty, speed: spd,
+                     vx: dx / d * spd, vy: dy / d * spd, distLeft: d, dead: false });
+  Sfx.launch();
+}
+// Mouse click: arcade-style "best battery" = nearest ready one to the target.
+function fireAuto() {
+  if (G.state !== 'playing' || G.paused) return;
+  const ready = G.bases.map((b, i) => ({ b, i })).filter(o => o.b.alive && o.b.ammo > 0);
+  if (!ready.length) { Sfx.deny(); return; }
+  ready.sort((a, c) => Math.abs(a.b.x - cross.x) - Math.abs(c.b.x - cross.x));
+  fire(ready[0].i);
+}
+
+/* ------------------------------------------------------------------ *
+ * 8. COMBAT RESOLUTION                                               *
+ * ------------------------------------------------------------------ */
+function addScore(p, x, y) {
+  G.score += p;
+  if (G.score > G.hi) G.hi = G.score;
+  if (x !== undefined) G.popups.push({ x, y, text: '+' + p, t: 0.9 });
+}
+function killEnemy(m) {
+  m.dead = true;
+  const pts = (m.kind === 'smart' ? 125 : 25) * G.mult;
+  addScore(pts, m.x, m.y);
+  addExplosion(m.x, m.y, 26);               // warhead detonates → chain reactions
+  m.kind === 'smart' ? Sfx.smartDie() : Sfx.chain();
+}
+function killFlyer(f) {
+  f.dead = true;
+  addScore(100 * G.mult, f.x, f.y);
+  addExplosion(f.x, f.y, 30);
+  Sfx.flyerDie();
+}
+function destroyCity(c) { c.alive = false; c.flash = 1; G.shake = Math.min(12, G.shake + 4); Sfx.cityDie(); }
+function destroyBase(b) { b.alive = false; b.ammo = 0; b.flash = 1; G.shake = Math.min(12, G.shake + 3); Sfx.baseDie(); }
+
+function groundImpact(x, y) {
+  addExplosion(x, y, 32);
+  G.shake = Math.min(12, G.shake + 3.5);
+  Sfx.boom();
+  for (const c of G.cities)
+    if (c.alive && Math.abs(c.x - x) < 32 && y > GROUND_Y - 40) destroyCity(c);
+  for (const b of G.bases)
+    if (b.alive && Math.hypot(b.x - x, (GROUND_Y - 8) - y) < 40) destroyBase(b);
+}
+
+/* ------------------------------------------------------------------ *
+ * 9. PER-FRAME UPDATES                                               *
+ * ------------------------------------------------------------------ */
+function update(dt) {
+  // Universal cosmetic decay (runs in every state).
+  G.shake = Math.max(0, G.shake - dt * 22);
+  for (const c of G.cities) c.flash = Math.max(0, c.flash - dt * 1.8);
+  for (const b of G.bases)  b.flash = Math.max(0, b.flash - dt * 1.8);
+  for (const p of G.popups) p.t -= dt;
+  G.popups = G.popups.filter(p => p.t > 0);
+
+  switch (G.state) {
+    case 'title':   updateTitle(dt); break;
+    case 'inter':   G.inter.t -= dt; if (G.inter.t <= 0) startWave(); break;
+    case 'playing': updatePlaying(dt); break;
+    case 'bonus':   updateExplosions(dt); updateBonus(dt); break;
+    case 'over':    updateOver(dt); break;
+  }
+}
+
+function updatePlaying(dt) {
+  G.waveTime += dt;
+  G.fireCd = Math.max(0, G.fireCd - dt);
+
+  // Scheduled enemy spawns.
+  if (G.spawnQueue.length) {
+    G.spawnTimer -= dt;
+    if (G.spawnTimer <= 0) {
+      spawnEnemy(G.spawnQueue.pop());
+      G.spawnTimer = G.spawnInterval * rand(0.6, 1.4);
+    }
+  }
+  // Scheduled bombers / satellites.
+  for (const p of G.flyerPlan)
+    if (!p.done && G.waveTime >= p.t) { p.done = true; spawnFlyer(p.type); }
+
+  updatePlayerMissiles(dt);
+  updateEnemyMissiles(dt);
+  updateFlyers(dt);
+  updateExplosions(dt);
+  handleCollisions();
+
+  // Wave ends only when the sky is completely clear.
+  if (!G.spawnQueue.length && !G.eMissiles.length && !G.flyers.length &&
+      !G.explosions.length && !G.pMissiles.length) enterBonus();
+}
+
+function updatePlayerMissiles(dt) {
+  for (const m of G.pMissiles) {
+    const step = m.speed * dt;
+    if (step >= m.distLeft) {                  // reached crosshair → detonate
+      m.x = m.tx; m.y = m.ty; m.dead = true;
+      addExplosion(m.tx, m.ty, 40);
+      Sfx.boom();
+    } else { m.x += m.vx * dt; m.y += m.vy * dt; m.distLeft -= step; }
+  }
+  G.pMissiles = G.pMissiles.filter(m => !m.dead);
+}
+
+function updateEnemyMissiles(dt) {
+  for (const m of G.eMissiles) {
+    if (m.dead) continue;
+
+    // MIRV split at altitude.
+    if (m.mirv && m.y >= m.mirv.splitY) {
+      for (let i = 0; i < m.mirv.n; i++)
+        spawnEnemy('icbm', { sx: m.x, sy: m.y,
+                             tx: clamp(m.tx + rand(-80, 80), 20, GAME_W - 20),
+                             ty: GROUND_Y - 4, noMirv: true });
+      Sfx.split(); m.dead = true; continue;
+    }
+
+    if (m.kind === 'smart') {
+      // Smart bombs actively steer away from nearby explosions.
+      let ax = 0, ay = 0;
+      for (const ex of G.explosions) {
+        const dx = m.x - ex.x, dy = m.y - ex.y, d = Math.hypot(dx, dy);
+        const danger = ex.r + 34;
+        if (d < danger && d > 0.001) {
+          const w = (danger - d) / danger;
+          ax += dx / d * w * 900; ay += dy / d * w * 900;
+        }
+      }
+      const dx = m.tx - m.x, dy = m.ty - m.y, d = Math.hypot(dx, dy) || 1;
+      m.vx += (dx / d * m.speed - m.vx) * Math.min(1, dt * 3) + ax * dt;
+      m.vy += (dy / d * m.speed - m.vy) * Math.min(1, dt * 3) + ay * dt;
+      let sp = Math.hypot(m.vx, m.vy) || 1;
+      m.vx = m.vx / sp * m.speed; m.vy = m.vy / sp * m.speed;
+      const minVy = m.speed * 0.35;            // guarantee downward progress
+      if (m.vy < minVy) {
+        m.vy = minVy;
+        m.vx = (Math.sign(m.vx) || 1) * Math.sqrt(Math.max(0, m.speed * m.speed - minVy * minVy));
+      }
+      m.x += m.vx * dt; m.y += m.vy * dt;
+      if (Math.hypot(m.tx - m.x, m.ty - m.y) < Math.max(6, m.speed * dt) || m.y >= GROUND_Y - 4) {
+        m.dead = true; groundImpact(m.x, Math.min(m.y, GROUND_Y - 4));
+      }
+    } else {
+      const step = m.speed * dt;
+      if (step >= m.distLeft) { m.x = m.tx; m.y = m.ty; m.dead = true; groundImpact(m.x, m.y); }
+      else { m.x += m.vx * dt; m.y += m.vy * dt; m.distLeft -= step; }
+    }
+  }
+  G.eMissiles = G.eMissiles.filter(m => !m.dead);
+}
+
+function updateFlyers(dt) {
+  for (const f of G.flyers) {
+    f.x += f.vx * dt;
+    f.dropTimer -= dt;
+    if (f.drops > 0 && f.dropTimer <= 0 && f.x > 60 && f.x < GAME_W - 60) {
+      f.drops--; f.dropTimer = rand(1.8, 3.2);
+      spawnEnemy('icbm', { sx: f.x, sy: f.y + 6 });   // drop an ICBM
+    }
+    if (f.x < -70 || f.x > GAME_W + 70) f.dead = true;
+  }
+  G.flyers = G.flyers.filter(f => !f.dead);
+}
+
+function updateExplosions(dt) {
+  for (const e of G.explosions) e.update(dt);
+  G.explosions = G.explosions.filter(e => !e.dead);
+}
+
+// Every explosion vs. every hostile — handles simultaneous blasts & chains.
+function handleCollisions() {
+  const exs = G.explosions, n = exs.length;   // cached length: blasts spawned
+  for (let i = 0; i < n; i++) {               // this frame join in next frame
+    const ex = exs[i];
+    if (ex.r < 4) continue;
+    const r2 = ex.r * ex.r;
+    for (const m of G.eMissiles) {
+      if (m.dead) continue;
+      const dx = m.x - ex.x, dy = m.y - ex.y;
+      if (dx * dx + dy * dy <= r2) killEnemy(m);
+    }
+    for (const f of G.flyers) {
+      if (f.dead) continue;
+      const dx = f.x - ex.x, dy = f.y - ex.y, rr = ex.r + 13;
+      if (dx * dx + dy * dy <= rr * rr) killFlyer(f);
+    }
+  }
+  G.eMissiles = G.eMissiles.filter(m => !m.dead);
+  G.flyers = G.flyers.filter(f => !f.dead);
+}
+
+function updateBonus(dt) {
+  const B = G.bonus; if (!B) return;
+  B.timer -= dt;
+  if (B.timer > 0) return;
+  switch (B.phase) {
+    case 'start':
+      B.phase = 'missiles'; B.timer = 0; break;
+    case 'missiles': {                              // 5 pts × mult per missile
+      const b = G.bases.find(b => b.ammo > 0);
+      if (b) { b.ammo--; addScore(5 * G.mult); Sfx.tick(); B.timer = 0.07; }
+      else { B.phase = 'cities'; B.timer = 0.5; }
+      break;
+    }
+    case 'cities': {                                // 100 pts × mult per city
+      const next = G.cities.findIndex((c, i) => i > B.cityIdx && c.alive);
+      if (next !== -1) {
+        B.cityIdx = next; G.cities[next].flash = 1;
+        addScore(100 * G.mult); Sfx.cityBonus(); B.timer = 0.35;
+      } else { B.phase = 'end'; B.timer = 1.1; }
+      break;
+    }
+    case 'end': finishWave(); break;
+  }
+}
+
+function updateOver(dt) {
+  G.over.t += dt;
+  // A dramatic barrage of explosions behind the text.
+  if (G.over.t < 2.0) {
+    G.over.boom -= dt;
+    if (G.over.boom <= 0) {
+      G.over.boom = 0.14;
+      addExplosion(rand(60, GAME_W - 60), rand(80, 480), rand(24, 60));
+      if (rng() < 0.5) Sfx.chain();
+    }
+  }
+  updateExplosions(dt);
+}
+
+function updateTitle(dt) {
+  G.titleTimer -= dt;
+  if (G.titleTimer <= 0) {                          // ambient falling missiles
+    G.titleTimer = rand(0.4, 1.1);
+    G.titleFx.push({ sx: rand(0, GAME_W), sy: -8, tx: rand(60, GAME_W - 60),
+                     ty: GROUND_Y - 4, t: 0, dur: rand(2.5, 4) });
+  }
+  for (const s of G.titleFx) s.t += dt;
+  G.titleFx = G.titleFx.filter(s => s.t < s.dur);
+}
+
+/* ------------------------------------------------------------------ *
+ * 10. RENDERING                                                      *
+ * ------------------------------------------------------------------ */
+function text(str, x, y, size = 16, color = '#fff', align = 'left', bold = true) {
+  ctx.font = (bold ? 'bold ' : '') + size + 'px "Courier New", monospace';
+  ctx.textAlign = align;
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+function render() {
+  const p = pal();
+  ctx.setTransform(canvas.width / GAME_W, 0, 0, canvas.height / GAME_H, 0, 0);
+  drawSky(p);
+  ctx.save();
+  if (G.shake > 0.05) ctx.translate(rand(-G.shake, G.shake), rand(-G.shake, G.shake));
+
+  if (G.state === 'title') {
+    drawTitleFx(p); drawGround(p); drawStructures(p); drawTitleScreen(p);
+    ctx.restore(); return;
+  }
+
+  drawEnemyMissiles(p);
+  drawFlyers(p);
+  drawPlayerMissiles(p);
+  drawExplosions();
+  drawGround(p);
+  drawStructures(p);
+  drawPopups();
+  drawHUD(p);
+
+  if (G.state === 'inter')  drawInter(p);
+  if (G.state === 'bonus')  drawBonusPanel(p);
+  if (G.state === 'over')   drawTheEnd(p);
+  if (G.state === 'playing' && !G.paused) drawCross(p);
+
+  if (G.paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, GAME_W, GAME_H);
+    text('PAUSED', GAME_W / 2, GAME_H / 2, 34, '#fff', 'center');
+  }
+  ctx.restore();
+}
+
+function drawSky(p) {
+  ctx.fillStyle = p.sky; ctx.fillRect(0, 0, GAME_W, GAME_H);
+  for (const s of STARS) {
+    ctx.globalAlpha = 0.25 + 0.55 * Math.abs(Math.sin(G.time * s.tw + s.ph));
+    ctx.fillStyle = '#cfe8ff';
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawGround(p) {
+  ctx.fillStyle = p.ground; ctx.fillRect(0, GROUND_Y, GAME_W, GAME_H - GROUND_Y);
+  ctx.fillStyle = p.groundTop; ctx.fillRect(0, GROUND_Y, GAME_W, 2);
+}
+function drawStructures(p) {
+  for (const c of G.cities) drawCity(c, p);
+  for (const b of G.bases)  drawBase(b, p);
+}
+function drawCity(c, p) {
+  const y = GROUND_Y;
+  if (c.alive) {
+    ctx.fillStyle = p.city;
+    for (const b of c.layout) ctx.fillRect(c.x + b.dx, y - b.h, b.w, b.h);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';                 // a few dark windows
+    for (const b of c.layout) if (b.h > 12) ctx.fillRect(c.x + b.dx + 1, y - b.h + 2, 2, 2);
+    if (c.flash > 0) {
+      ctx.globalAlpha = Math.min(1, c.flash); ctx.fillStyle = '#fff';
+      for (const b of c.layout) ctx.fillRect(c.x + b.dx, y - b.h, b.w, b.h);
+      ctx.globalAlpha = 1;
+    }
+  } else {                                              // flattened rubble
+    ctx.fillStyle = '#23232f';
+    ctx.fillRect(c.x - 18, y - 4, 36, 4);
+    ctx.fillRect(c.x - 10, y - 7, 12, 3);
+    ctx.fillRect(c.x + 4,  y - 6, 10, 2);
+  }
+}
+function drawBase(b, p) {
+  const x = b.x, y = GROUND_Y;
+  ctx.beginPath();                                      // classic delta emplacement
+  ctx.moveTo(x - 38, y);      ctx.lineTo(x - 22, y - 14);
+  ctx.lineTo(x - 9, y - 14);  ctx.lineTo(x, y - 26);
+  ctx.lineTo(x + 9, y - 14);  ctx.lineTo(x + 22, y - 14);
+  ctx.lineTo(x + 38, y);      ctx.closePath();
+  ctx.fillStyle = b.alive ? p.base : '#3a2020';
+  ctx.fill();
+  if (b.flash > 0) { ctx.globalAlpha = b.flash; ctx.fillStyle = '#fff'; ctx.fill(); ctx.globalAlpha = 1; }
+  if (b.alive) {
+    ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x - 2, y - 24, 4, 6);
+    ctx.fillStyle = p.friendly;                          // ammo pips: 2 rows of 5
+    for (let i = 0; i < b.ammo; i++)
+      ctx.fillRect(x - 12 + (i % 5) * 6, y + 7 + (i < 5 ? 0 : 9), 3, 6);
+  } else { ctx.strokeStyle = '#662222'; ctx.stroke(); }
+}
+function drawEnemyMissiles(p) {
+  for (const m of G.eMissiles) {
+    ctx.strokeStyle = m.kind === 'smart' ? p.smart : p.enemy;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(m.sx, m.sy); ctx.lineTo(m.x, m.y); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fillRect(m.x - 1.5, m.y - 1.5, 3, 3);
+    if (m.kind === 'smart') { ctx.strokeStyle = '#fff'; ctx.strokeRect(m.x - 3, m.y - 3, 6, 6); }
+  }
+}
+function drawPlayerMissiles(p) {
+  for (const m of G.pMissiles) {
+    ctx.strokeStyle = p.friendly; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(m.sx, m.sy); ctx.lineTo(m.x, m.y); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fillRect(m.x - 1.5, m.y - 1.5, 3, 3);
+  }
+}
+function drawFlyers(p) {
+  for (const f of G.flyers) {
+    ctx.save(); ctx.translate(f.x, f.y);
+    if (f.vx < 0) ctx.scale(-1, 1);
+    ctx.fillStyle = p.flyer;
+    if (f.type === 'bomber') {
+      ctx.beginPath();
+      ctx.moveTo(-16, 0); ctx.lineTo(-6, -5); ctx.lineTo(7, -5);
+      ctx.lineTo(16, 0);  ctx.lineTo(7, 3);   ctx.lineTo(-6, 3);
+      ctx.closePath(); ctx.fill();
+      ctx.fillRect(-14, -8, 4, 4);                        // tail fin
+    } else {                                              // satellite
+      ctx.fillRect(-8, -3, 16, 6);
+      ctx.fillRect(-18, -2, 8, 4); ctx.fillRect(10, -2, 8, 4);
+      if (Math.floor(G.time * 6) % 2 === 0) { ctx.fillStyle = '#ff3b30'; ctx.fillRect(-1, -6, 3, 3); }
+    }
+    ctx.restore();
+  }
+}
+function drawExplosions() {
+  for (const e of G.explosions) {
+    const col = EX_COLS[(e.seed + ((G.time * 16) | 0)) % EX_COLS.length];
+    ctx.globalAlpha = 0.92; ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(0.1, e.r), 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.5; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(e.x, e.y, Math.max(0.1, e.r * 0.8), 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+function drawPopups() {
+  for (const p of G.popups) {
+    ctx.globalAlpha = Math.min(1, p.t / 0.9);
+    text(p.text, p.x, p.y - (0.9 - p.t) * 30, 12, '#ffffff', 'center');
+  }
+  ctx.globalAlpha = 1;
+}
+function drawHUD(p) {
+  text('SCORE ' + fmt(G.score), 16, 26, 16, p.text, 'left');
+  text('HI ' + fmt(G.hi), GAME_W / 2, 26, 16, p.accent, 'center');
+  text('WAVE ' + G.wave + '  ×' + G.mult, GAME_W - 16, 26, 16, p.text, 'right');
+  ctx.globalAlpha = 0.35;
+  text('A/S/D FIRE · CLICK AUTO · P PAUSE · M MUTE' + (G.muted ? ' · MUTED' : ''),
+       GAME_W / 2, GAME_H - 8, 11, p.text, 'center');
+  ctx.globalAlpha = 1;
+}
+function drawCross(p) {
+  const { x, y } = cross;
+  ctx.strokeStyle = p.cross; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x - 11, y); ctx.lineTo(x - 4, y);  ctx.moveTo(x + 4, y); ctx.lineTo(x + 11, y);
+  ctx.moveTo(x, y - 11); ctx.lineTo(x, y - 4);  ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 11);
+  ctx.stroke();
+  ctx.fillStyle = p.cross; ctx.fillRect(x - 1, y - 1, 2, 2);
+}
+function drawInter(p) {
+  text('WAVE ' + G.wave, GAME_W / 2, 250, 42, p.accent, 'center');
+  text('×' + G.mult + ' POINTS', GAME_W / 2, 290, 20, p.text, 'center');
+  text('DEFEND YOUR CITIES', GAME_W / 2, 322, 14, p.text, 'center');
+}
+function drawBonusPanel(p) {
+  const B = G.bonus; if (!B) return;
+  text('BONUS POINTS', GAME_W / 2, 64, 22, p.accent, 'center');
+  const mLeft = G.bases.reduce((a, b) => a + b.ammo, 0);
+  const cLeft = G.cities.filter((c, i) => c.alive && i > B.cityIdx).length;
+  ctx.fillStyle = p.friendly; ctx.fillRect(298, 84, 4, 12);          // missile icon
+  ctx.beginPath(); ctx.moveTo(298, 84); ctx.lineTo(302, 84); ctx.lineTo(300, 79); ctx.closePath(); ctx.fill();
+  text('× ' + mLeft, 312, 96, 16, p.text, 'left');
+  ctx.fillStyle = p.city;                                            // city icon
+  ctx.fillRect(428, 86, 6, 10); ctx.fillRect(435, 82, 6, 14); ctx.fillRect(442, 88, 6, 8);
+  text('× ' + cLeft, 456, 96, 16, p.text, 'left');
+}
+function drawTheEnd(p) {
+  const a = clamp((G.over.t - 0.4) / 0.8, 0, 1);
+  if (a > 0) {
+    ctx.save();
+    ctx.globalAlpha = a * (0.85 + 0.15 * Math.sin(G.time * 18));
+    ctx.font = '900 118px "Arial Black", "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(255,0,0,0.9)'; ctx.shadowBlur = 34;
+    ctx.fillStyle = '#ff1a1a';
+    ctx.fillText('THE END', GAME_W / 2, 280);
+    ctx.shadowBlur = 0; ctx.strokeStyle = '#6a0000'; ctx.lineWidth = 2;
+    ctx.strokeText('THE END', GAME_W / 2, 280);
+    ctx.restore();
+  }
+  if (G.over.t > 1.6) text('FINAL SCORE  ' + fmt(G.score), GAME_W / 2, 340, 20, '#fff', 'center');
+  if (G.over.t > 2.5 && Math.floor(G.time * 1.6) % 2 === 0)
+    text('PRESS ENTER TO PLAY AGAIN', GAME_W / 2, 400, 16, p.accent, 'center');
+}
+function drawTitleFx(p) {
+  ctx.globalAlpha = 0.5; ctx.strokeStyle = p.enemy; ctx.lineWidth = 2;
+  for (const s of G.titleFx) {
+    const k = s.t / s.dur;
+    ctx.beginPath(); ctx.moveTo(s.sx, s.sy);
+    ctx.lineTo(s.sx + (s.tx - s.sx) * k, s.sy + (s.ty - s.sy) * k); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTitleScreen(p) {
+  const cx = GAME_W / 2;
+  ctx.textAlign = 'center';
+  ctx.font = '900 62px "Arial Black", Arial, sans-serif';
+  ctx.fillStyle = 'rgba(255,0,255,0.65)'; ctx.fillText('MISSILE COMMAND', cx + 3, 152);
+  ctx.fillStyle = 'rgba(0,255,255,0.65)'; ctx.fillText('MISSILE COMMAND', cx - 3, 152);
+  ctx.fillStyle = '#ffffff';              ctx.fillText('MISSILE COMMAND', cx, 152);
+  text('A SINGLE-FILE TRIBUTE TO THE 1980 ARCADE CLASSIC', cx, 188, 12, p.accent, 'center');
+  const rows = [
+    ['MOUSE', 'AIM THE CROSSHAIR'],
+    ['CLICK', 'FIRE FROM NEAREST READY BATTERY'],
+    ['A / S / D  OR  1 / 2 / 3', 'FIRE LEFT · CENTER · RIGHT'],
+    ['P / M', 'PAUSE · MUTE']
+  ];
+  rows.forEach((r, i) => {
+    text(r[0], cx - 20, 252 + i * 30, 15, p.accent, 'right');
+    text(r[1], cx + 20, 252 + i * 30, 15, '#9fb2c8', 'left');
+  });
+  text('HI-SCORE  ' + fmt(G.hi), cx, 440, 18, p.accent, 'center');
+  if (Math.floor(G.time * 1.6) % 2 === 0)
+    text('CLICK OR PRESS ENTER TO START', cx, 496, 20, '#ffffff', 'center');
+}
+
+/* ------------------------------------------------------------------ *
+ * 11. INPUT — mouse, touch, keyboard; unlocks audio on first gesture *
+ * ------------------------------------------------------------------ */
+function pointerToGame(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * GAME_W,
+           y: (e.clientY - r.top)  / r.height * GAME_H };
+}
+function moveCross(e) {
+  const pt = pointerToGame(e);
+  cross.x = clamp(pt.x, 0, GAME_W);
+  cross.y = clamp(pt.y, 0, GROUND_Y - 6);      // can't aim into the dirt
+}
+function primaryAction() {
+  if (G.state === 'title') startGame();
+  else if (G.state === 'over' && G.over.t > 2.5) startGame();
+  else if (G.state === 'playing') fireAuto();
+}
+canvas.addEventListener('pointermove', moveCross);
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); Sfx.unlock(); moveCross(e); primaryAction();
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('keydown', e => {
+  Sfx.unlock();
+  switch (e.code) {
+    case 'Enter': case 'NumpadEnter': primaryAction(); e.preventDefault(); break;
+    case 'KeyA': case 'Digit1': case 'Numpad1': fire(0); break;
+    case 'KeyS': case 'Digit2': case 'Numpad2': fire(1); break;
+    case 'KeyD': case 'Digit3': case 'Numpad3': fire(2); break;
+    case 'KeyP':
+      if (G.state === 'playing' || G.state === 'inter' || G.state === 'bonus')
+        G.paused = !G.paused;
+      break;
+    case 'KeyM': G.muted = !G.muted; break;
+  }
+});
+// Auto-pause when the tab loses focus (delta clamp covers the jump too).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && G.state === 'playing') G.paused = true;
+});
+
+/* ------------------------------------------------------------------ *
+ * 12. MAIN LOOP — requestAnimationFrame with clamped delta time      *
+ * ------------------------------------------------------------------ */
+G.cities = makeCities();                 // pristine world behind the title
+G.bases  = makeBases();
+
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.05) dt = 0.05;              // clamp: tab switches & hitches
+  if (!G.paused) { G.time += dt; update(dt); }
+  render();
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

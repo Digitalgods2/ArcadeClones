@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="icon" href="data:,">
+<title>DONKEY KONG — 25m Girder Stage</title>
+<style>
+  html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden;}
+  body{display:flex;align-items:center;justify-content:center;}
+  /* 448x512 = 7:8 ratio; scale responsively to viewport */
+  #wrap{position:relative;width:min(98vw, calc(98vh * 0.875));line-height:0;}
+  canvas{
+    width:100%;height:auto;display:block;background:#000;
+    image-rendering:pixelated;image-rendering:crisp-edges;
+    border:2px solid #222;touch-action:none;
+  }
+  /* ---- touch overlay ---- */
+  #touch{position:absolute;inset:0;display:none;pointer-events:none;line-height:normal;}
+  .tbtn{
+    position:absolute;width:60px;height:60px;border-radius:50%;
+    background:rgba(255,255,255,.10);border:2px solid rgba(255,255,255,.35);
+    color:rgba(255,255,255,.85);font:bold 22px monospace;
+    display:flex;align-items:center;justify-content:center;
+    pointer-events:auto;user-select:none;-webkit-user-select:none;touch-action:none;
+  }
+  .tbtn:active{background:rgba(255,255,255,.28);}
+  #tJ{width:72px;height:72px;background:rgba(255,60,60,.18);border-color:rgba(255,120,120,.5);}
+</style>
+</head>
+<body>
+<style>
+  #arcade-menu-button{all:unset;box-sizing:border-box;position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));z-index:9999;display:flex;align-items:center;gap:9px;padding:9px 11px;border:2px solid #ff3cac;border-radius:4px;background:rgba(3,3,12,.88);box-shadow:0 0 0 2px #050505,0 0 16px rgba(255,60,172,.72),inset 0 0 12px rgba(0,229,255,.12);color:#fff36a;font:700 11px/1 "Courier New",monospace;letter-spacing:.08em;text-shadow:0 0 7px #fff36a;cursor:pointer;opacity:.78;transition:opacity .15s,transform .15s,box-shadow .15s}
+  #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
+  #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
+</style>
+<button id="arcade-menu-button" type="button" aria-label="Exit Donkey Kong and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<script>
+(() => {
+  const exitToArcade = () => window.location.assign('menu.html');
+  document.getElementById('arcade-menu-button').addEventListener('click', event => { event.stopPropagation(); exitToArcade(); });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      event.preventDefault(); event.stopImmediatePropagation(); exitToArcade();
+    }
+  }, { capture: true });
+})();
+</script>
+<div id="wrap">
+  <canvas id="game" width="448" height="512"></canvas>
+  <div id="touch">
+    <div class="tbtn" id="tL" style="left:12px;bottom:18px;">&#9664;</div>
+    <div class="tbtn" id="tR" style="left:88px;bottom:18px;">&#9654;</div>
+    <div class="tbtn" id="tU" style="right:96px;bottom:86px;">&#9650;</div>
+    <div class="tbtn" id="tD" style="right:96px;bottom:12px;">&#9660;</div>
+    <div class="tbtn" id="tJ" style="right:12px;bottom:30px;">A</div>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ======================================================================
+   DONKEY KONG (1981) — Level 1 "25m" faithful clone
+   Single-file, zero dependencies. All art & audio generated procedurally.
+   ====================================================================== */
+
+// ---------------- Canvas / virtual resolution ----------------
+const VW = 448, VH = 512;
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// ---------------- Physics constants ----------------
+const STEP        = 1/120;   // fixed physics timestep (refresh-rate independent)
+const GRAV        = 950;     // gravity px/s^2
+const MARIO_SPEED = 92;      // horizontal run speed
+const CLIMB_SPEED = 62;      // ladder climb speed
+const JUMP_V      = 268;     // jump velocity (apex ~37px)
+const MAXFALL     = 520;     // terminal velocity
+const LETHAL_FALL = 42;      // net drop beyond this = death (arcade: > jump height)
+const BARREL_CAP  = 10;
+
+// ---------------- Level geometry ----------------
+// Floors are sloped girders: (x1,y1) left end -> (x2,y2) right end. y = top surface.
+const FLOORS = [
+  {x1:0,  y1:480, x2:448, y2:480},  // 0 bottom floor (flat)
+  {x1:48, y1:427, x2:416, y2:413},  // 1  slopes down-left
+  {x1:32, y1:367, x2:400, y2:381},  // 2  slopes down-right
+  {x1:48, y1:307, x2:416, y2:293},  // 3
+  {x1:32, y1:247, x2:400, y2:261},  // 4
+  {x1:48, y1:187, x2:416, y2:173},  // 5
+  {x1:32, y1:132, x2:400, y2:146},  // 6  top girder (DK stands on left end)
+  {x1:200,y1:96,  x2:288, y2:96},   // 7  Pauline's platform (flat)
+];
+// roll = direction barrels roll on each floor (downhill; floor 0 -> toward oil can)
+FLOORS.forEach((f,i)=>{ f.roll = f.y2>f.y1 ? 1 : f.y2<f.y1 ? -1 : (i===0?-1:1); });
+
+function floorYAt(f, x){ return f.y1 + (f.y2 - f.y1) * ((x - f.x1) / (f.x2 - f.x1)); }
+
+// Ladders: lo = lower floor idx, hi = upper floor idx. Broken = barrels only.
+const LADDERS = [
+  {x:404, lo:0, hi:1, broken:false},
+  {x:180, lo:0, hi:1, broken:true },
+  {x:64,  lo:1, hi:2, broken:false},
+  {x:288, lo:1, hi:2, broken:true },
+  {x:140, lo:2, hi:3, broken:false},
+  {x:352, lo:2, hi:3, broken:false},
+  {x:230, lo:2, hi:3, broken:true },
+  {x:80,  lo:3, hi:4, broken:false},
+  {x:320, lo:3, hi:4, broken:true },
+  {x:120, lo:4, hi:5, broken:false},
+  {x:340, lo:4, hi:5, broken:false},
+  {x:160, lo:4, hi:5, broken:true },
+  {x:64,  lo:5, hi:6, broken:true },
+  {x:300, lo:5, hi:6, broken:false},
+  {x:200, lo:5, hi:6, broken:true },
+  {x:224, lo:6, hi:7, broken:false},
+  {x:264, lo:6, hi:7, broken:false},
+];
+LADDERS.forEach(l => {
+  l.yTop = floorYAt(FLOORS[l.hi], l.x);
+  l.yBot = floorYAt(FLOORS[l.lo], l.x);
+});
+
+const CAN_X = 14, CAN_W = 20;                 // oil can position on floor 0
+const DK_X = 26;                              // DK draw x
+const DK_FEET = floorYAt(FLOORS[6], 72);      // DK stands on girder 6
+const PAULINE_X = 244;                        // Pauline stands center of floor 7
+const HAMMER_SPOTS = [ {x:300, floor:2}, {x:150, floor:4} ];
+const MARIO_START_X = 80;
+
+// ---------------- Difficulty scaling (per level loop) ----------------
+const barrelSpeed   = () => Math.min(58 + level*7, 115);
+const spawnInterval = () => Math.max(3.6 - level*0.35, 1.6);
+const wildChance    = () => Math.min(0.10 + level*0.05, 0.38);
+const maxFireballs  = () => Math.min(2 + level, 5);
+const fbSpeed       = () => Math.min(38 + level*5, 70);
+const levelBonus    = () => Math.min(5000 + (level-1)*1000, 8000);
+
+/* ======================================================================
+   SPRITES — pixel maps rendered once to offscreen canvases
+   ====================================================================== */
+const PAL = {
+  R:'#F83800', B:'#1C50F0', S:'#FCB898', K:'#7A3A08', N:'#C46A1C',
+  T:'#F8B878', W:'#FCFCFC', D:'#3A1804', P:'#F860B8', H:'#E8A030',
+  Y:'#F8D838', O:'#F87818', E:'#F85018', C:'#38C0F8', G:'#9098A8', g:'#404858'
+};
+const PAL_BLUE = Object.assign({}, PAL, {N:'#38C0F8', D:'#1030A0'});       // blue barrel
+const PAL_DEAD = Object.assign({}, PAL, {R:'#FCFCFC', B:'#F83800'});       // death flash
+
+const MARIO_STAND = [
+"....RRRR....","...RRRRRRR..","...KKSSSS...","..KSKSSSSS..","..KSSKKSS...",
+"...SSSSSS...","..RRRRRRR...",".RRRRRRRRR..",".RRBBBBBRR..",".SSBBBBBSS..",
+"..BBBBBBB...","..BBBBBBB...","..BBB.BBB...","..BB...BB...",".KKK...KKK.."];
+const MARIO_RUN1 = [
+"....RRRR....","...RRRRRRR..","...KKSSSS...","..KSKSSSSS..","..KSSKKSS...",
+"...SSSSSS...","..RRRRRRR...",".RRRRRRRRR..","SSRBBBBBRSS.","..BBBBBBB...",
+"..BBBBBBB...",".BBB...BBB..",".BB.....BB..","KKK.....KKK.","............"];
+const MARIO_RUN2 = [
+"....RRRR....","...RRRRRRR..","...KKSSSS...","..KSKSSSSS..","..KSSKKSS...",
+"...SSSSSS...","..RRRRRRR...",".RRRRRRRRR..",".SRBBBBBRS..","..BBBBBBB...",
+"..BBBBBBB...","...BBBBB....","...BB.BB....","..KKK.KKK...","............"];
+const MARIO_JUMP = [
+"....RRRR....","...RRRRRRR..","...KKSSSS...","..KSKSSSSS..","..KSSKKSS...",
+"S..SSSSSS..S","SS.RRRRR.SS.",".SRRRRRRRS..","..RBBBBBR...","..BBBBBBB...",
+"..BBBBBBB...","..BBB.BBB...","..KKK.KKK...","............","............"];
+const MARIO_CLIMB = [
+"....RRRR....","...RRRRRRR..","...KKKKKK...","...KKKKKK...","...SSSSSS...",
+"..SRRRRRS...",".S.RRRRR.S..",".SRRRRRRRS..","..RBBBBBR...","..BBBBBBB...",
+"..BBBBBBB...","..BBB.BBB...","..BB...BB...","..KK...KK...","............"];
+const MARIO_BACK = [
+"....RRRR....","...RRRRRRR..","...KKKKKK...","...KKKKKK...","...SSSSSS...",
+"..RRRRRRR...",".RRRRRRRRR..",".RRBBBBBRR..",".SSBBBBBSS..","..BBBBBBB...",
+"..BBBBBBB...","..BBB.BBB...","..BB...BB...",".KKK...KKK..","............"];
+const MARIO_DEAD = [
+"....RRRR....","...RRRRRRR..","...KSKSK....","...SSSSSS...","...SKKKS....",
+"S..SSSSSS..S","SS.RRRRR.SS.",".SRRRRRRRS..","..RBBBBBR...","..BBBBBBB...",
+"..BBBBBBB...","..BBB.BBB...","..BB...BB...",".KKK...KKK..","............"];
+
+const DK_NORMAL = [
+"......DDDDDDD...........","....DDNNNNNNNDD.........","...DNWWKDDNWWKND........",
+"...DNWWKDDNWWKND........","...DNNNNNNNNNND.........","....DNTTTTTTND..........",
+"....DTTTTTTTTD..........","....DTTKKKTTTD..........","...DDTTTTTTTTDD.........",
+"..DNNDDTTTTDDNND........",".DNNNNDDTTDDNNNND.......",".DNNNNNDDDDNNNNND.......",
+"DNNNNNNNNNNNNNNNND......","DTNNNNNNNNNNNNNNTD......","DDNNNNNNNNNNNNNNDD......",
+".DNNNNNNNNNNNNNND.......",".DDNNNNNNNNNNNNDD.......","..DDNNNNNNNNNNDD........",
+"..DDNDDDDDDNDD..........",".DDNND....DDNND.........",".DDDD......DDDD.........",
+"........................"];
+const DK_HOLD = [
+"......DDDDDDD...........","....DDNNNNNNNDD.........","...DNWWKDDNWWKND........",
+"...DNWWKDDNWWKND........","...DNNNNNNNNNND.........","....DNTTTTTTND..........",
+"....DTTTTTTTTD..........","....DTTKKKTTTD..........","DD.DDTTTTTTTDD.DD.......",
+"DNDDDDTTTTDDDDND........","DNNNNNDDTTDDNNNND.......",".DNNNNNDDDDNNNNND.......",
+"..DNNNNNNNNNNNNND.......","..DTNNNNNNNNNNTD........","..DDNNNNNNNNNNDD........",
+"...DNNNNNNNNNND.........","...DDNNNNNNNNDD.........","..DDNNNNNNNNNDD.........",
+"..DDNDDDDDDNDD..........",".DDNND....DDNND.........",".DDDD......DDDD.........",
+"........................"];
+
+const BARREL_F0 = [
+"..DDDDD..",".DNNNNND.","NDDNNNDDN","NDDNNNDDN","NDNNNNNDN",
+"NDDNNNDDN","NDDNNNDDN",".DNNNNND.","..DDDDD.."];
+const BARREL_F1 = [
+"..DDDDD..",".DNNNNND.","NNNNNNNNN","DDDDDDDDD","NNNNNNNNN",
+"DDDDDDDDD","NNNNNNNNN",".DNNNNND.","..DDDDD.."];
+const BARREL_F2 = [
+"..DDDDD..",".DNNNNND.","NNDDNDDNN","NNDDNDDNN","NNNNNNNNN",
+"NNDDNDDNN","NNDDNDDNN",".DNNNNND.","..DDDDD.."];
+
+const FIREBALL_F0 = [
+"....E....","..E.EE.E.","..EEYEE..",".EEYYYEE.",".EYYYYOE.",
+"..EYYOE..","..EEOEE..","...E.E...","....E...."];
+const FIREBALL_F1 = [
+"..E...E..","...E.E...","..EEYEE..",".EEYYYEE.","EEYYYYOEE",
+".EYYYYE..","..EOOEE..","...EEE...","....E...."];
+
+const PAULINE_MAP = [
+"....HHHH....","...HHHHHH...","..HHSSSSH...","..HSSSSSH...","..HSKSKSH...",
+"...SSSSS....","....SSS.....","S..PPPPP..S.","SS.PPPPP.SS.",".SPPPPPPPS..",
+"..PPPPPPP...","..PPPPPPP...",".PPPPPPPPP..",".PPPPPPPPP..",".PPPPPPPPP..",
+"..SS...SS...","..KK...KK...","............"];
+
+const HAMMER_MAP = [
+".YYYYYY.","YWWWWWWY","YYYYYYYY","...KK...","...KK...",
+"...KK...","...KK...","...KK...","...KK...","...KK..."];
+
+const FLAME_F0 = ["...O....","..OO.O..","..OYO...",".OYYYO..",".OYWYO..","..OWO...","..OOO...","...O...."];
+const FLAME_F1 = ["..O..O..","...OO...","..OYO...",".OYYYO..",".OYWYO..","..OYO...","..OOO...","...O...."];
+
+// Render a pixel map into an offscreen canvas sprite
+function makeSpr(map, pal, scale, flip){
+  const h = map.length, w = Math.max.apply(null, map.map(r=>r.length));
+  const c = document.createElement('canvas'); c.width = w*scale; c.height = h*scale;
+  const g = c.getContext('2d');
+  for(let y=0;y<h;y++){ const row=map[y];
+    for(let x=0;x<row.length;x++){ const ch=row[x];
+      if(ch==='.'||ch===' ') continue;
+      g.fillStyle = pal[ch] || '#F0F';
+      g.fillRect((flip ? w-1-x : x)*scale, y*scale, scale, scale);
+    }
+  }
+  return {c:c, w:w*scale, h:h*scale};
+}
+
+const SPR = {};
+function buildSprites(){
+  SPR.stand  = makeSpr(MARIO_STAND, PAL, 2, false);  SPR.standF  = makeSpr(MARIO_STAND, PAL, 2, true);
+  SPR.run1   = makeSpr(MARIO_RUN1,  PAL, 2, false);  SPR.run1F   = makeSpr(MARIO_RUN1,  PAL, 2, true);
+  SPR.run2   = makeSpr(MARIO_RUN2,  PAL, 2, false);  SPR.run2F   = makeSpr(MARIO_RUN2,  PAL, 2, true);
+  SPR.jump   = makeSpr(MARIO_JUMP,  PAL, 2, false);  SPR.jumpF   = makeSpr(MARIO_JUMP,  PAL, 2, true);
+  SPR.climb  = makeSpr(MARIO_CLIMB, PAL, 2, false);  SPR.climbF  = makeSpr(MARIO_CLIMB, PAL, 2, true);
+  SPR.back   = makeSpr(MARIO_BACK,  PAL, 2, false);
+  SPR.dead   = makeSpr(MARIO_DEAD,  PAL, 2, false);
+  SPR.deadAlt= makeSpr(MARIO_DEAD,  PAL_DEAD, 2, false);
+  SPR.dk     = makeSpr(DK_NORMAL,   PAL, 3, false);
+  SPR.dkHold = makeSpr(DK_HOLD,     PAL, 3, false);
+  SPR.barrel = [ makeSpr(BARREL_F0,PAL,2), makeSpr(BARREL_F1,PAL,2), makeSpr(BARREL_F2,PAL,2) ];
+  SPR.barrelBlue = [ makeSpr(BARREL_F0,PAL_BLUE,2), makeSpr(BARREL_F1,PAL_BLUE,2), makeSpr(BARREL_F2,PAL_BLUE,2) ];
+  SPR.fire   = [ makeSpr(FIREBALL_F0,PAL,2), makeSpr(FIREBALL_F1,PAL,2) ];
+  SPR.pauline= makeSpr(PAULINE_MAP, PAL, 2, false);
+  SPR.paulineF=makeSpr(PAULINE_MAP, PAL, 2, true);
+  SPR.hammer = makeSpr(HAMMER_MAP,  PAL, 2);
+  SPR.flame  = [ makeSpr(FLAME_F0,PAL,2), makeSpr(FLAME_F1,PAL,2) ];
+}
+buildSprites();
+
+/* ======================================================================
+   AUDIO — all sound effects generated with the Web Audio API
+   ====================================================================== */
+const Snd = {
+  ctx:null, master:null, noiseBuf:null,
+  init(){
+    if(!this.ctx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.22;
+      this.master.connect(this.ctx.destination);
+      const len = this.ctx.sampleRate;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = this.noiseBuf.getChannelData(0);
+      for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+    }
+    if(this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  tone(f0,f1,dur,type,vol,when){
+    if(!this.ctx) return;
+    const t0 = this.ctx.currentTime + (when||0);
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(Math.max(f0,1), t0);
+    if(f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(f1,1), t0+dur);
+    g.gain.setValueAtTime((vol||0.5)*0.5, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0+dur);
+    o.connect(g); g.connect(this.master);
+    o.start(t0); o.stop(t0+dur+0.03);
+  },
+  noise(dur,vol,when){
+    if(!this.ctx) return;
+    const t0 = this.ctx.currentTime + (when||0);
+    const s = this.ctx.createBufferSource(); s.buffer = this.noiseBuf;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime((vol||0.4)*0.6, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0+dur);
+    s.connect(g); g.connect(this.master);
+    s.start(t0); s.stop(t0+dur+0.02);
+  },
+  seq(notes,type,vol){ let t=0; for(const n of notes){ this.tone(n[0],n[0],n[1],type,vol,t); t += n[1]*0.92; } },
+  jump()      { this.tone(260, 880, 0.16, 'square', 0.4); },
+  land()      { this.noise(0.05, 0.12); },
+  tick()      { this.tone(1100, 1100, 0.035, 'square', 0.12); },
+  smash()     { this.noise(0.18, 0.5); this.tone(200, 55, 0.18, 'sawtooth', 0.4); },
+  popup()     { this.tone(880, 1320, 0.07, 'square', 0.25); },
+  stomp()     { this.noise(0.08, 0.3); this.tone(95, 50, 0.12, 'square', 0.4); },
+  hammerBeat(){ this.tone(150,150,0.06,'square',0.28); this.tone(75,75,0.08,'triangle',0.4); },
+  bonusTick() { this.tone(1250,1250,0.03,'square',0.18); },
+  die()       { this.seq([[660,.1],[622,.1],[587,.1],[523,.12],[440,.26]],'square',0.4);
+                this.tone(420,55,0.9,'sawtooth',0.32,0.42); },
+  clear()     { this.seq([[523,.09],[659,.09],[784,.09],[1047,.2],[784,.09],[1047,.3]],'square',0.4); },
+  gameover()  { this.seq([[392,.16],[370,.16],[349,.16],[330,.45]],'triangle',0.5); },
+  oneup()     { this.seq([[660,.08],[880,.08],[1320,.22]],'square',0.35); },
+  start()     { this.seq([[262,.1],[392,.1],[523,.22]],'square',0.4); }
+};
+
+/* ======================================================================
+   INPUT — keyboard + touch overlay
+   ====================================================================== */
+const input = { left:false, right:false, up:false, down:false, jumpPressed:false };
+
+addEventListener('keydown', e => {
+  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+  Snd.init();
+  switch(e.key){
+    case 'ArrowLeft':  case 'a': case 'A': input.left  = true; break;
+    case 'ArrowRight': case 'd': case 'D': input.right = true; break;
+    case 'ArrowUp':    case 'w': case 'W': input.up    = true; break;
+    case 'ArrowDown':  case 's': case 'S': input.down  = true; break;
+    case ' ':
+      if(!e.repeat) input.jumpPressed = true;
+      if(gameState==='start') startGame();
+      break;
+    case 'Enter': confirmAction(); break;
+    case 'p': case 'P': togglePause(); break;
+  }
+});
+addEventListener('keyup', e => {
+  switch(e.key){
+    case 'ArrowLeft':  case 'a': case 'A': input.left  = false; break;
+    case 'ArrowRight': case 'd': case 'D': input.right = false; break;
+    case 'ArrowUp':    case 'w': case 'W': input.up    = false; break;
+    case 'ArrowDown':  case 's': case 'S': input.down  = false; break;
+  }
+});
+
+function bindBtn(id, on, off){
+  const el = document.getElementById(id);
+  const s = e => { e.preventDefault(); Snd.init(); on(); };
+  const x = e => { e.preventDefault(); if(off) off(); };
+  el.addEventListener('pointerdown', s);
+  el.addEventListener('pointerup', x);
+  el.addEventListener('pointercancel', x);
+  el.addEventListener('pointerleave', x);
+}
+bindBtn('tL', ()=>input.left=true,  ()=>input.left=false);
+bindBtn('tR', ()=>input.right=true, ()=>input.right=false);
+bindBtn('tU', ()=>input.up=true,    ()=>input.up=false);
+bindBtn('tD', ()=>input.down=true,  ()=>input.down=false);
+bindBtn('tJ', ()=>{ input.jumpPressed = true; if(gameState==='start') startGame(); });
+cvs.addEventListener('pointerdown', e => { e.preventDefault(); Snd.init(); confirmAction(); });
+cvs.addEventListener('contextmenu', e => e.preventDefault());
+if('ontouchstart' in window) document.getElementById('touch').style.display = 'block';
+
+/* ======================================================================
+   GAME STATE
+   ====================================================================== */
+let gameState = 'start';   // start | playing | lifelost | clear | gameover | paused
+let score = 0, hi = 0, lives = 3, level = 1, bonus = 5000;
+let bonusT = 0, extraLife = false, firstBlue = true, flameLit = false;
+let clearT = 0, tallyT = 0, goT = 0, hBeatT = 0, globalT = 0;
+try { hi = parseInt(localStorage.getItem('dkHi')) || 0; } catch(e){}
+function saveHi(){ try { localStorage.setItem('dkHi', hi); } catch(e){} }
+
+// Entities
+const M = { x:0, y:0, vx:0, vy:0, dir:1, floor:0, state:'idle', animT:0,
+            climbT:0, ceT:0, fallStart:0, deadT:0, hammerT:0, hammerAnim:0,
+            ladder:null, leap:new Set() };
+const dk = { state:'idle', t:0, next:1.6, wild:false };
+let barrels = [], fireballs = [], popups = [], hammers = [];
+
+function addScore(n){
+  score += n;
+  if(score > hi){ hi = score; }
+  if(!extraLife && score >= 7000){          // arcade extra-life threshold
+    extraLife = true; lives++; Snd.oneup();
+    popups.push({x:M.x, y:M.y-40, txt:'1UP', t:1.2});
+  }
+}
+function popup(x,y,txt){ popups.push({x:x, y:y, txt:txt, t:0.9}); }
+
+function resetEntities(newLevel){
+  barrels = []; fireballs = []; popups = [];
+  M.x = MARIO_START_X; M.y = floorYAt(FLOORS[0], M.x);
+  M.vx = 0; M.vy = 0; M.dir = 1; M.floor = 0; M.state = 'idle';
+  M.animT = 0; M.hammerT = 0; M.deadT = 0; M.ladder = null; M.leap.clear();
+  dk.state = 'idle'; dk.t = 0; dk.next = 1.6; dk.wild = false;
+  hammers = HAMMER_SPOTS.map(h => ({x:h.x, floor:h.floor, used:false, bob:Math.random()*6}));
+  firstBlue = true; flameLit = false;
+  if(newLevel){ bonus = levelBonus(); bonusT = 0; }
+}
+
+function startGame(){
+  Snd.init();
+  score = 0; lives = 3; level = 1; extraLife = false;
+  resetEntities(true);
+  gameState = 'playing';
+  Snd.start();
+}
+function confirmAction(){
+  if(gameState === 'start') startGame();
+  else if(gameState === 'gameover' && goT > 1.2) startGame();
+}
+function togglePause(){
+  if(gameState === 'playing') gameState = 'paused';
+  else if(gameState === 'paused') gameState = 'playing';
+}
+function marioDie(){
+  if(gameState !== 'playing' || M.state === 'die') return;
+  M.state = 'die'; M.vy = -240; M.vx = 0; M.deadT = 0;
+  gameState = 'lifelost';
+  Snd.die();
+}
+function levelClear(){
+  gameState = 'clear'; clearT = 0; tallyT = 0;
+  Snd.clear();
+}
+
+/* ======================================================================
+   UPDATE — DK / barrels / fireballs / Mario
+   ====================================================================== */
+function spawnBarrel(wild){
+  if(barrels.length >= BARREL_CAP) return;
+  if(wild){
+    // Wild barrel: DK hurls it straight down the left edge, past every girder
+    barrels.push({x:22, y:DK_FEET-56, vy:60, vx:0, state:'wild', floor:-1,
+                  dir:-1, blue:false, animT:0, lastLad:null, dead:false});
+  } else {
+    const blue = firstBlue || Math.random() < 0.18;
+    firstBlue = false;
+    barrels.push({x:114, y:floorYAt(FLOORS[6],114)-9, vy:0, vx:0, state:'roll',
+                  floor:6, dir:1, blue:blue, animT:0, lastLad:null, dead:false});
+  }
+}
+
+function updateDK(dt){
+  dk.t += dt;
+  if(dk.state === 'idle' && dk.t >= dk.next){
+    dk.state = 'hold'; dk.t = 0; dk.wild = Math.random() < wildChance();
+  } else if(dk.state === 'hold' && dk.t >= 0.55){
+    dk.state = 'throw'; dk.t = 0; spawnBarrel(dk.wild); Snd.stomp();
+  } else if(dk.state === 'throw' && dk.t >= 0.4){
+    dk.state = 'idle'; dk.t = 0;
+    dk.next = spawnInterval() * (0.7 + Math.random()*0.6);
+  }
+}
+
+function collectBarrel(b){
+  b.dead = true;
+  if(b.blue && fireballs.length < maxFireballs()){
+    fireballs.push({x:CAN_X+CAN_W+6, y:480, vy:-170, dir:1, floor:0,
+                    state:'pop', t:1, ladT:1, ladder:null, target:0, animT:0, dead:false});
+    flameLit = true;
+  }
+  Snd.popup();
+}
+
+function updateBarrel(b, dt){
+  b.animT += dt;
+  if(b.state === 'roll'){
+    const f = FLOORS[b.floor];
+    b.x += b.dir * barrelSpeed() * dt;
+    // Random chance to roll down a ladder it crosses (once per ladder)
+    if(b.floor > 0){
+      for(const l of LADDERS){
+        if(l.hi === b.floor && Math.abs(l.x - b.x) < 5){
+          if(b.lastLad !== l){
+            b.lastLad = l;
+            if(Math.random() < 0.30){ b.state = 'ladder'; b.x = l.x; b.ladder = l; }
+          }
+          break;
+        }
+      }
+    }
+    if(b.state === 'roll'){
+      // Reached low end of girder -> fall to floor below
+      if((b.dir > 0 && b.x > f.x2-4) || (b.dir < 0 && b.x < f.x1+4)){
+        b.state = 'fall'; b.vy = 0; b.vx = b.dir * 12;
+      }
+      b.y = floorYAt(f, b.x) - 9;
+      if(b.floor === 0 && b.x < CAN_X + CAN_W + 2) collectBarrel(b);   // rolls into oil can
+    }
+  }
+  else if(b.state === 'ladder'){
+    b.y += 95 * dt;
+    const lf = FLOORS[b.ladder.lo];
+    const gy = floorYAt(lf, b.x) - 9;
+    if(b.y >= gy){
+      b.floor = b.ladder.lo; b.state = 'roll'; b.dir = lf.roll; b.y = gy; b.lastLad = null;
+    }
+  }
+  else if(b.state === 'fall' || b.state === 'wild'){
+    b.vy += GRAV * dt;
+    const prevY = b.y, ny = b.y + b.vy * dt;
+    b.x += (b.vx||0) * dt;
+    if(b.state === 'wild'){
+      const gy = 480 - 9;                          // wild barrels drop to bottom floor
+      if(ny >= gy){ b.floor = 0; b.state = 'roll'; b.dir = -1; b.y = gy; b.lastLad = null; }
+      else b.y = ny;
+    } else {
+      let landed = false;
+      for(let i=0;i<FLOORS.length;i++){
+        const f = FLOORS[i];
+        if(b.x < f.x1-4 || b.x > f.x2+4) continue;
+        const gy = floorYAt(f, b.x) - 9;
+        if(prevY <= gy && ny >= gy){
+          b.floor = i; b.state = 'roll'; b.dir = f.roll; b.y = gy; b.lastLad = null;
+          landed = true; break;
+        }
+      }
+      if(!landed) b.y = ny;
+      if(b.y > VH + 30) b.dead = true;
+    }
+  }
+}
+
+function updateFireball(fb, dt){
+  fb.animT += dt;
+  if(fb.state === 'pop'){                          // leaps out of the oil can
+    fb.vy += GRAV * dt; fb.y += fb.vy * dt;
+    if(fb.y >= 480){ fb.y = 480; fb.state = 'walk'; }
+    return;
+  }
+  if(fb.state === 'climb'){
+    const ty = floorYAt(FLOORS[fb.target], fb.ladder.x);
+    fb.x = fb.ladder.x;
+    fb.y += (ty < fb.y ? -1 : 1) * 42 * dt;
+    if(Math.abs(fb.y - ty) < 2){
+      fb.y = ty; fb.floor = fb.target; fb.state = 'walk';
+      fb.dir = Math.random() < 0.5 ? -1 : 1;
+    }
+    return;
+  }
+  // walk: patrol girder, reverse at ends, random reversals, random ladder use
+  fb.t -= dt;
+  if(fb.t <= 0){ fb.t = 1.2 + Math.random()*1.8; if(Math.random() < 0.35) fb.dir *= -1; }
+  fb.ladT -= dt;
+  if(fb.ladT <= 0){
+    fb.ladT = 0.4;
+    for(const l of LADDERS){
+      if(Math.abs(l.x - fb.x) < 5){
+        if(l.lo === fb.floor && Math.random() < 0.28){ fb.state='climb'; fb.ladder=l; fb.target=l.hi; }
+        else if(l.hi === fb.floor && Math.random() < 0.22){ fb.state='climb'; fb.ladder=l; fb.target=l.lo; }
+        break;
+      }
+    }
+  }
+  if(fb.state !== 'walk') return;
+  fb.x += fb.dir * fbSpeed() * dt;
+  const f = FLOORS[fb.floor];
+  if(fb.x < f.x1+10){ fb.x = f.x1+10; fb.dir = 1; }
+  if(fb.x > f.x2-10){ fb.x = f.x2-10; fb.dir = -1; }
+  fb.y = floorYAt(f, fb.x);
+}
+
+// ---- Mario helpers ----
+function findLadderUp(floor, x){
+  for(const l of LADDERS) if(!l.broken && l.lo === floor && Math.abs(l.x - x) <= 7) return l;
+  return null;
+}
+function findLadderDown(floor, x){
+  for(const l of LADDERS) if(!l.broken && l.hi === floor && Math.abs(l.x - x) <= 7) return l;
+  return null;
+}
+function awardLeap(){
+  const n = M.leap.size;
+  if(n > 0){
+    const pts = n === 1 ? 100 : n === 2 ? 300 : 800;   // arcade leap values
+    addScore(pts); popup(M.x, M.y - 36, '' + pts); Snd.popup();
+  }
+  M.leap.clear();
+}
+function landOn(i, gy){
+  M.y = gy; M.floor = i; M.vy = 0;
+  const drop = M.y - M.fallStart;
+  awardLeap();
+  if(drop > LETHAL_FALL){ marioDie(); return; }        // fell too far
+  M.state = (M.vx !== 0) ? 'run' : 'idle';
+  Snd.land();
+}
+
+function updateMario(dt){
+  if(M.state === 'die'){                               // death animation only
+    M.deadT += dt; M.vy += GRAV * dt; M.y += M.vy * dt;
+    return;
+  }
+  M.animT += dt;
+
+  // Hammer timer
+  if(M.hammerT > 0){
+    M.hammerT -= dt; M.hammerAnim += dt;
+    hBeatT -= dt;
+    if(hBeatT <= 0){ Snd.hammerBeat(); hBeatT = 0.16; }
+    if(M.hammerT <= 0) M.hammerT = 0;
+  }
+
+  // ---- CLIMBING ----
+  if(M.state === 'climb'){
+    const l = M.ladder;
+    let moved = 0;
+    if(input.up)   moved = -CLIMB_SPEED * dt;
+    if(input.down) moved =  CLIMB_SPEED * dt;
+    if(moved !== 0){
+      M.y += moved; M.climbT += Math.abs(moved);
+      if(Math.floor(M.climbT/8) !== Math.floor((M.climbT-Math.abs(moved))/8)) Snd.tick();
+    }
+    if(M.y <= l.yTop){                                 // reached top -> stand up
+      M.y = l.yTop; M.floor = l.hi; M.state = 'climbend'; M.ceT = 0.22; M.ladder = null;
+    } else if(M.y >= l.yBot){                          // reached bottom -> step off
+      M.y = l.yBot; M.floor = l.lo; M.state = 'idle'; M.ladder = null;
+    }
+    checkEnemyCollisions();
+    return;
+  }
+
+  const grounded = (M.state==='idle' || M.state==='run' || M.state==='climbend');
+
+  // ---- GROUNDED ----
+  if(grounded){
+    // grab ladders (not while hammering; arcade forbids climbing with hammer)
+    if(input.up && M.hammerT <= 0 && M.state !== 'climbend'){
+      const l = findLadderUp(M.floor, M.x);
+      if(l){ M.state='climb'; M.ladder=l; M.x=l.x; M.climbT=0; return; }
+    }
+    if(input.down && M.hammerT <= 0){
+      const l = findLadderDown(M.floor, M.x);
+      if(l){ M.state='climb'; M.ladder=l; M.x=l.x; M.y=l.yTop+5; M.climbT=0; return; }
+    }
+    // horizontal movement
+    let mv = 0;
+    if(M.state !== 'climbend'){
+      if(input.left){ mv = -1; M.dir = -1; }
+      else if(input.right){ mv = 1; M.dir = 1; }
+      M.state = mv !== 0 ? 'run' : 'idle';
+    } else {
+      M.ceT -= dt; if(M.ceT <= 0) M.state = 'idle';
+    }
+    M.vx = mv * MARIO_SPEED;
+    M.x += M.vx * dt;
+    if(M.x < 12) M.x = 12;
+    if(M.x > 436) M.x = 436;
+    if(M.floor === 0 && M.x < 44) M.x = 44;            // oil can blocks left edge
+
+    // follow girder slope / walk off edge
+    const f = FLOORS[M.floor];
+    if(M.x < f.x1-6 || M.x > f.x2+6){
+      M.state = 'fall'; M.vy = 0; M.fallStart = M.y; M.leap.clear();
+    } else {
+      M.y = floorYAt(f, M.x);
+    }
+    // jump (fixed arc, no mid-air steering; arcade accuracy)
+    if(input.jumpPressed && M.state !== 'climbend' && M.hammerT <= 0){
+      M.state = 'jump'; M.vy = -JUMP_V; M.fallStart = M.y; M.leap.clear();
+      Snd.jump();
+    }
+  }
+
+  // ---- AIRBORNE (jump / fall) ----
+  if(M.state === 'jump' || M.state === 'fall'){
+    M.vy += GRAV * dt;
+    if(M.vy > MAXFALL) M.vy = MAXFALL;
+    M.x += M.vx * dt;                                  // vx locked since takeoff
+    if(M.x < 12) M.x = 12;
+    if(M.x > 436) M.x = 436;
+    const prevY = M.y;
+    M.y += M.vy * dt;
+    if(M.vy > 0){                                      // landing check (all girders)
+      for(let i=0;i<FLOORS.length;i++){
+        const f = FLOORS[i];
+        if(M.x < f.x1-6 || M.x > f.x2+6) continue;
+        const gy = floorYAt(f, M.x);
+        if(prevY <= gy + 0.5 && M.y >= gy){ landOn(i, gy); break; }
+      }
+    }
+    if(M.y > VH + 40 && M.state !== 'die') marioDie(); // safety net
+    // leap-over detection (barrels/fireballs passing under airborne Mario)
+    if(M.state === 'jump'){
+      for(const b of barrels)   if(!b.dead && !M.leap.has(b)  && Math.abs(b.x-M.x) < 15 && b.y-9  > M.y+2) M.leap.add(b);
+      for(const fb of fireballs)if(!fb.dead && !M.leap.has(fb) && Math.abs(fb.x-M.x) < 15 && fb.y-12 > M.y+2) M.leap.add(fb);
+    }
+  }
+
+  // ---- hammer pickups ----
+  if(grounded && M.hammerT <= 0){
+    for(const h of hammers){
+      if(!h.used && h.floor === M.floor && Math.abs(h.x - M.x) < 12){
+        h.used = true; M.hammerT = 10; M.hammerAnim = 0; hBeatT = 0;
+        popup(M.x, M.y - 36, 'HAMMER!');
+      }
+    }
+  }
+
+  checkEnemyCollisions();
+
+  // ---- reached Pauline? ----
+  if(M.floor === 7 && Math.abs(M.x - PAULINE_X) < 20 && M.state !== 'die') levelClear();
+}
+
+function overlap(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax < bx+bw && ax+aw > bx && ay < by+bh && ay+ah > by;
+}
+
+function checkEnemyCollisions(){
+  if(M.state === 'die' || gameState !== 'playing') return;
+
+  // Hammer smash hitboxes (alternating overhead / forward swing)
+  if(M.hammerT > 0){
+    const phase = Math.floor(M.hammerAnim * 7) % 2;
+    let hx, hy, hw, hh;
+    if(phase === 0){ hx = M.x-18; hy = M.y-50; hw = 36; hh = 24; }          // overhead
+    else           { hx = M.x + (M.dir>0 ? 4 : -30); hy = M.y-22; hw = 26; hh = 22; } // forward
+    for(const b of barrels){
+      if(!b.dead && overlap(hx,hy,hw,hh, b.x-8,b.y-8,16,16)){
+        b.dead = true; addScore(300); popup(b.x, b.y-10, '300'); Snd.smash();
+      }
+    }
+    for(const fb of fireballs){
+      if(!fb.dead && overlap(hx,hy,hw,hh, fb.x-7,fb.y-14,14,14)){
+        fb.dead = true; addScore(500); popup(fb.x, fb.y-16, '500'); Snd.smash();
+      }
+    }
+  }
+
+  // Body collisions (slightly forgiving hitboxes, like the arcade)
+  const mx = M.x-8, my = M.y-28, mw = 16, mh = 28;
+  for(const b of barrels)
+    if(!b.dead && overlap(mx,my,mw,mh, b.x-7, b.y-7, 14, 14)) { marioDie(); return; }
+  for(const fb of fireballs)
+    if(!fb.dead && overlap(mx,my,mw,mh, fb.x-6, fb.y-13, 12, 13)) { marioDie(); return; }
+
+  // Touching Donkey Kong is fatal
+  if(overlap(mx,my,mw,mh, DK_X+2, DK_FEET-64, 76, 64)) { marioDie(); return; }
+
+  // Oil-can flame
+  if(flameLit && overlap(mx,my,mw,mh, CAN_X+3, 446, 14, 12)) { marioDie(); return; }
+}
+
+function update(dt){
+  globalT += dt;
+
+  if(gameState === 'paused' || gameState === 'start') return;
+
+  if(gameState === 'gameover'){
+    goT += dt;
+    if(goT > 4) gameState = 'start';
+    return;
+  }
+
+  if(gameState === 'lifelost'){
+    updateMario(dt);
+    if(M.deadT > 2.3){
+      lives--;
+      if(lives <= 0){ gameState = 'gameover'; goT = 0; saveHi(); Snd.gameover(); }
+      else { resetEntities(false); gameState = 'playing'; }   // bonus NOT restored (arcade rule)
+    }
+    return;
+  }
+
+  if(gameState === 'clear'){
+    clearT += dt;
+    if(clearT > 0.9 && bonus > 0){                            // tally remaining bonus into score
+      tallyT += dt;
+      while(tallyT > 0.05 && bonus > 0){
+        tallyT -= 0.05; bonus -= 100; score += 100;
+        if(score > hi) hi = score;
+        Snd.bonusTick();
+      }
+    }
+    if(clearT > 1.2 && bonus <= 0){                           // loop the stage, harder (arcade style)
+      level++; resetEntities(true); gameState = 'playing';
+    }
+    for(const p of popups) p.t -= dt;
+    popups = popups.filter(p => p.t > 0);
+    return;
+  }
+
+  // ---- gameState === 'playing' ----
+  updateDK(dt);
+  updateMario(dt);
+
+  if(gameState !== 'playing') return;                         // died/cleared during Mario update
+
+  for(const b of barrels) updateBarrel(b, dt);
+  for(const fb of fireballs) updateFireball(fb, dt);
+  barrels = barrels.filter(b => !b.dead);
+  fireballs = fireballs.filter(f => !f.dead);
+
+  // bonus countdown = level time limit
+  bonusT += dt;
+  if(bonusT >= 1.8){
+    bonusT -= 1.8;
+    bonus = Math.max(0, bonus - 100);
+    if(bonus <= 0) marioDie();
+  }
+
+  for(const p of popups){ p.t -= dt; p.y -= 22 * dt; }
+  popups = popups.filter(p => p.t > 0);
+}
+
+/* ======================================================================
+   RENDER
+   ====================================================================== */
+function img(spr, x, y){ ctx.drawImage(spr.c, Math.round(x), Math.round(y)); }
+function text(str, x, y, color, size, align){
+  ctx.font = 'bold ' + (size||16) + 'px "Courier New", monospace';
+  ctx.textAlign = align || 'left';
+  ctx.fillStyle = color || '#FFF';
+  ctx.fillText(str, x, y);
+}
+
+function drawGirder(f){
+  // sloped beam, 8px thick, with highlight + rivets (arcade 25m style)
+  ctx.fillStyle = '#E8029B';
+  ctx.beginPath();
+  ctx.moveTo(f.x1, f.y1); ctx.lineTo(f.x2, f.y2);
+  ctx.lineTo(f.x2, f.y2+8); ctx.lineTo(f.x1, f.y1+8);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#FF7CD2'; ctx.lineWidth = 2;                 // top highlight
+  ctx.beginPath(); ctx.moveTo(f.x1, f.y1+1); ctx.lineTo(f.x2, f.y2+1); ctx.stroke();
+  ctx.strokeStyle = '#8A0060';                                     // bottom shade
+  ctx.beginPath(); ctx.moveTo(f.x1, f.y1+7); ctx.lineTo(f.x2, f.y2+7); ctx.stroke();
+  ctx.fillStyle = '#FF9BDE';                                       // rivets
+  const len = Math.hypot(f.x2-f.x1, f.y2-f.y1);
+  const steps = Math.floor(len / 20);
+  for(let i=1;i<steps;i++){
+    const t = i/steps;
+    const rx = f.x1 + (f.x2-f.x1)*t, ry = f.y1 + (f.y2-f.y1)*t + 4;
+    ctx.fillRect(Math.round(rx)-1, Math.round(ry)-1, 2, 2);
+  }
+}
+
+function drawLadder(l){
+  const c = '#3EE0F8';
+  ctx.fillStyle = c;
+  const drawSeg = (yA, yB) => {
+    ctx.fillRect(l.x-7, Math.round(yA), 3, Math.round(yB-yA));    // rails
+    ctx.fillRect(l.x+4, Math.round(yA), 3, Math.round(yB-yA));
+    for(let y = yA+3; y < yB-1; y += 8) ctx.fillRect(l.x-4, Math.round(y), 8, 2); // rungs
+  };
+  if(!l.broken){
+    drawSeg(l.yTop - 2, l.yBot + 2);
+  } else {
+    const h = l.yBot - l.yTop;
+    drawSeg(l.yTop - 2, l.yTop + h*0.30);                          // stub hanging below upper girder
+    drawSeg(l.yBot - h*0.42, l.yBot + 2);                          // stub above lower girder
+  }
+}
+
+function drawOilCan(){
+  const x = CAN_X, base = 480;
+  ctx.fillStyle = '#28389A'; ctx.fillRect(x, base-22, CAN_W, 22);  // drum body
+  ctx.fillStyle = '#4058D8'; ctx.fillRect(x, base-22, CAN_W, 3);
+  ctx.fillRect(x, base-12, CAN_W, 2); ctx.fillRect(x, base-4, CAN_W, 2);
+  text('OIL', x+2, base-13, '#FFF', 7);
+  if(flameLit){
+    const fr = SPR.flame[Math.floor(globalT*9)%2];
+    img(fr, x+3, base-22-15);
+  }
+}
+
+function drawHUD(){
+  // 1UP (blinking) + score
+  if(Math.floor(globalT*2)%2 === 0) text('1UP', 64, 18, '#FF4040', 14, 'center');
+  text(String(score).padStart(6,'0'), 64, 36, '#FFF', 14, 'center');
+  // high score
+  text('HIGH SCORE', 224, 18, '#FF4040', 14, 'center');
+  text(String(hi).padStart(6,'0'), 224, 36, '#FFF', 14, 'center');
+  // level + bonus
+  text('L=' + String(level).padStart(2,'0'), 400, 18, '#40C0FF', 14, 'center');
+  text('BONUS', 400, 40, '#FF40C0', 12, 'center');
+  text(String(bonus).padStart(4,'0'), 400, 56, bonus <= 1000 && Math.floor(globalT*4)%2 ? '#FF4040' : '#FFF', 14, 'center');
+  // lives as Mario-head icons
+  for(let i=0;i<lives;i++){
+    const x = 14 + i*20, y = 494;
+    ctx.fillStyle = '#F83800'; ctx.fillRect(x, y, 12, 4);
+    ctx.fillStyle = '#FCB898'; ctx.fillRect(x+1, y+4, 10, 6);
+    ctx.fillStyle = '#7A3A08'; ctx.fillRect(x+1, y+10, 10, 2);
+  }
+}
+
+function drawMario(){
+  let spr;
+  if(M.state === 'die'){
+    spr = (Math.floor(M.deadT*8)%2 === 0) ? SPR.dead : SPR.deadAlt;
+    img(spr, M.x - spr.w/2, M.y - spr.h);
+    return;
+  }
+  switch(M.state){
+    case 'run':
+      spr = (Math.floor(M.animT*10)%2 === 0)
+        ? (M.dir>0 ? SPR.run1 : SPR.run1F)
+        : (M.dir>0 ? SPR.run2 : SPR.run2F);
+      break;
+    case 'jump': case 'fall': spr = M.dir>0 ? SPR.jump  : SPR.jumpF; break;
+    case 'climb':             spr = (Math.floor(M.climbT/10)%2 === 0) ? SPR.climb : SPR.climbF; break;
+    case 'climbend':          spr = SPR.back; break;
+    default:                  spr = M.dir>0 ? SPR.stand : SPR.standF;
+  }
+  img(spr, M.x - spr.w/2, M.y - spr.h);
+  // hammer in hand (flashes when about to expire)
+  if(M.hammerT > 0 && !(M.hammerT < 2.5 && Math.floor(globalT*10)%2 === 0)){
+    const phase = Math.floor(M.hammerAnim*7)%2;
+    if(phase === 0) img(SPR.hammer, M.x - 8, M.y - 52);
+    else img(SPR.hammer, M.x + M.dir*16 - 8, M.y - 30);
+  }
+}
+
+function drawWorld(){
+  // ladders first (behind characters), then girders over their bases
+  for(const l of LADDERS) drawLadder(l);
+  for(const f of FLOORS) drawGirder(f);
+
+  drawOilCan();
+
+  // Pauline + HELP!
+  const ps = (Math.floor(globalT*3)%2 === 0) ? SPR.pauline : SPR.paulineF;
+  img(ps, PAULINE_X - ps.w/2, 96 - ps.h);
+  if(Math.floor(globalT/0.8)%2 === 0) text('HELP!', PAULINE_X+26, 66, '#FF70C8', 10);
+
+  // Donkey Kong (chest-bob while idle, holds barrel during windup)
+  const bobY = (dk.state === 'idle' && Math.floor(globalT*4)%2 === 0) ? 1 : 0;
+  img(dk.state === 'hold' ? SPR.dkHold : SPR.dk, DK_X, DK_FEET - 66 + bobY);
+  if(dk.state === 'hold') img(SPR.barrel[0], DK_X + 28, DK_FEET - 88);
+
+  // hammer pickups (bobbing)
+  for(const h of hammers){
+    if(h.used) continue;
+    const gy = floorYAt(FLOORS[h.floor], h.x);
+    const bob = Math.sin((globalT + h.bob) * 4) * 2;
+    img(SPR.hammer, h.x - 8, gy - 26 + bob);
+  }
+
+  // barrels (4-phase roll: 0,1,2,1)
+  for(const b of barrels){
+    const set = b.blue ? SPR.barrelBlue : SPR.barrel;
+    const fr = [0,1,2,1][Math.floor(b.animT*8)%4];
+    img(set[fr], b.x - 9, b.y - 9);
+  }
+
+  // fireballs
+  for(const fb of fireballs){
+    img(SPR.fire[Math.floor(fb.animT*10)%2], fb.x - 9, fb.y - 17);
+  }
+
+  drawMario();
+
+  // floating score popups
+  for(const p of popups){
+    ctx.globalAlpha = Math.min(1, p.t * 2);
+    text(p.txt, p.x, p.y, '#FFF', 12, 'center');
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawStartScreen(){
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,VW,VH);
+  text('DONKEY KONG', VW/2, 70, '#FF4040', 38, 'center');
+  text('25m GIRDER STAGE', VW/2, 96, '#40C0FF', 14, 'center');
+
+  img(SPR.dk, VW/2 - SPR.dk.w/2, 130);
+  img(SPR.barrel[Math.floor(globalT*6)%3], VW/2 + 62, 168);
+  img(SPR.pauline, VW/2 + 78, 140);
+  text('HELP!', VW/2 + 96, 134, '#FF70C8', 10);
+
+  text('HIGH SCORE  ' + String(hi).padStart(6,'0'), VW/2, 236, '#FFF', 14, 'center');
+
+  text('HOW TO PLAY', VW/2, 282, '#FF40C0', 14, 'center');
+  text('ARROWS / WASD ... MOVE + CLIMB', VW/2, 306, '#FFF', 12, 'center');
+  text('SPACE ........... JUMP', VW/2, 324, '#FFF', 12, 'center');
+  text('REACH PAULINE TO CLEAR THE STAGE', VW/2, 348, '#3EE0F8', 12, 'center');
+  text('JUMP BARRELS = 100 PTS   HAMMER = SMASH!', VW/2, 368, '#3EE0F8', 11, 'center');
+
+  // decorative girders
+  drawGirder({x1:60, y1:420, x2:388, y2:408});
+  drawGirder({x1:60, y1:452, x2:388, y2:464});
+
+  if(Math.floor(globalT*2)%2 === 0)
+    text('PRESS ENTER OR TAP TO START', VW/2, 400, '#F8D838', 14, 'center');
+}
+
+function render(){
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,VW,VH);
+
+  if(gameState === 'start'){ drawStartScreen(); return; }
+
+  drawWorld();
+  drawHUD();
+
+  if(gameState === 'clear'){
+    text('STAGE CLEAR!', VW/2, 250, '#FFF', 28, 'center');
+    if(bonus > 0) text('BONUS +' + bonus, VW/2, 278, '#F8D838', 14, 'center');
+    else text('HOW HIGH CAN YOU GET?', VW/2, 278, '#40C0FF', 14, 'center');
+  }
+  if(gameState === 'gameover'){
+    text('GAME OVER', VW/2, 240, '#FF4040', 36, 'center');
+    text('SCORE  ' + String(score).padStart(6,'0'), VW/2, 276, '#FFF', 14, 'center');
+    if(score >= hi && score > 0) text('NEW HIGH SCORE!', VW/2, 300, '#F8D838', 14, 'center');
+    if(goT > 1.2 && Math.floor(globalT*2)%2 === 0)
+      text('PRESS ENTER OR TAP', VW/2, 340, '#3EE0F8', 12, 'center');
+  }
+  if(gameState === 'paused'){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,VW,VH);
+    text('PAUSED', VW/2, 250, '#FFF', 28, 'center');
+  }
+}
+
+/* ======================================================================
+   MAIN LOOP — fixed-timestep accumulator (consistent on 60Hz / 144Hz+)
+   ====================================================================== */
+let last = performance.now(), acc = 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  let dt = (now - last) / 1000;
+  last = now;
+  if(dt > 0.1) dt = 0.1;                       // clamp huge gaps (tab switch)
+  acc += dt;
+  while(acc >= STEP){
+    update(STEP);
+    input.jumpPressed = false;                 // consume jump each fixed step
+    acc -= STEP;
+  }
+  render();
+}
+resetEntities(true);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

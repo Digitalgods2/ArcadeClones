@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<link rel="icon" href="data:,">
+<title>FROGGER — HTML5 Arcade Clone</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #07070f;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    font-family: monospace;
+    touch-action: none;
+    -webkit-user-select: none; user-select: none;
+  }
+  #wrap { position: relative; line-height: 0; }
+  canvas {
+    display: block; background: #000;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    box-shadow: 0 0 60px rgba(40,255,120,.15), 0 0 24px #000;
+  }
+  #scan {
+    position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(to bottom,
+      rgba(0,0,0,0) 0px, rgba(0,0,0,0) 2px, rgba(0,0,0,.12) 3px, rgba(0,0,0,0) 4px);
+  }
+  #dpad {
+    position: fixed; right: 16px; bottom: 16px; z-index: 10;
+    display: grid; gap: 8px;
+    grid-template-areas: ". up ." "left . right" ". down .";
+    opacity: .9;
+  }
+  .dbtn {
+    width: 58px; height: 58px; border-radius: 14px;
+    background: rgba(255,255,255,.12);
+    border: 2px solid rgba(255,255,255,.35);
+    color: #fff; font-size: 22px;
+    display: flex; align-items: center; justify-content: center;
+    touch-action: none; cursor: pointer;
+  }
+  .dbtn:active { background: rgba(120,255,150,.4); }
+  #b-up { grid-area: up; } #b-down { grid-area: down; }
+  #b-left { grid-area: left; } #b-right { grid-area: right; }
+  #muteBtn {
+    position: fixed; left: 16px; bottom: 16px; z-index: 10;
+    width: 58px; height: 58px; border-radius: 14px;
+    background: rgba(255,255,255,.12); border: 2px solid rgba(255,255,255,.35);
+    color: #fff; font-size: 22px;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<style>
+  #arcade-menu-button{all:unset;box-sizing:border-box;position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));z-index:9999;display:flex;align-items:center;gap:9px;padding:9px 11px;border:2px solid #ff3cac;border-radius:4px;background:rgba(3,3,12,.88);box-shadow:0 0 0 2px #050505,0 0 16px rgba(255,60,172,.72),inset 0 0 12px rgba(0,229,255,.12);color:#fff36a;font:700 11px/1 "Courier New",monospace;letter-spacing:.08em;text-shadow:0 0 7px #fff36a;cursor:pointer;opacity:.78;transition:opacity .15s,transform .15s,box-shadow .15s}
+  #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
+  #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
+</style>
+<button id="arcade-menu-button" type="button" aria-label="Exit Frogger and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<script>
+(() => {
+  const exitToArcade = () => window.location.assign('menu.html');
+  document.getElementById('arcade-menu-button').addEventListener('click', event => { event.stopPropagation(); exitToArcade(); });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      event.preventDefault(); event.stopImmediatePropagation(); exitToArcade();
+    }
+  }, { capture: true });
+})();
+</script>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="scan"></div>
+</div>
+<div id="dpad" class="hidden">
+  <div class="dbtn" id="b-up">▲</div>
+  <div class="dbtn" id="b-left">◀</div>
+  <div class="dbtn" id="b-right">▶</div>
+  <div class="dbtn" id="b-down">▼</div>
+</div>
+<button id="muteBtn" class="hidden">🔊</button>
+
+<script>
+'use strict';
+/* ============================================================
+   FROGGER — faithful 1981 arcade clone, single file, no deps
+   ============================================================ */
+
+// ---------- Canvas & scaling ----------
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');
+
+var CELL = 32, COLS = 14, PLAY_ROWS = 13;          // rows 0..12 play, 13..14 HUD
+var W = COLS * CELL, H = (PLAY_ROWS + 2) * CELL;   // 448 x 480
+canvas.width = W; canvas.height = H;
+ctx.imageSmoothingEnabled = false;
+
+function fit() {
+  var s = Math.min(window.innerWidth / W, window.innerHeight / H) * 0.985;
+  canvas.style.width = (W * s) + 'px';
+  canvas.style.height = (H * s) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
+
+// ---------- Helpers ----------
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function rand(a, b) { return a + Math.random() * (b - a); }
+function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
+function padNum(n, l) { var s = String(n); while (s.length < l) s = '0' + s; return s; }
+
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ---------- Procedural sound (Web Audio API) ----------
+var Sound = {
+  ctx: null, master: null, muted: false,
+  ensure: function () {
+    if (!this.ctx) {
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.5;
+        this.master.connect(this.ctx.destination);
+      } catch (e) { this.ctx = null; }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  tone: function (o) {
+    if (!this.ctx || this.muted) return;
+    var f = o.f || 440, t = o.t || 0, d = o.d || 0.1,
+        type = o.type || 'square', v = o.v || 0.3, f2 = o.f2 || null;
+    var now = this.ctx.currentTime + t;
+    var osc = this.ctx.createOscillator(), g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(30, f), now);
+    if (f2) osc.frequency.exponentialRampToValueAtTime(Math.max(30, f2), now + d);
+    g.gain.setValueAtTime(v, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + d);
+    osc.connect(g); g.connect(this.master);
+    osc.start(now); osc.stop(now + d + 0.05);
+  },
+  noise: function (o) {
+    if (!this.ctx || this.muted) return;
+    var t = o.t || 0, d = o.d || 0.3, v = o.v || 0.4,
+        f = o.f || 1000, f2 = o.f2 || null, type = o.type || 'lowpass';
+    var now = this.ctx.currentTime + t;
+    var len = Math.max(1, (d * this.ctx.sampleRate) | 0);
+    var buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    var ch = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    var src = this.ctx.createBufferSource(); src.buffer = buf;
+    var flt = this.ctx.createBiquadFilter();
+    flt.type = type; flt.frequency.setValueAtTime(f, now);
+    if (f2) flt.frequency.exponentialRampToValueAtTime(Math.max(40, f2), now + d);
+    var g = this.ctx.createGain();
+    g.gain.setValueAtTime(v, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + d);
+    src.connect(flt); flt.connect(g); g.connect(this.master);
+    src.start(now); src.stop(now + d);
+  },
+  hop: function () { this.tone({ f: 210, f2: 700, d: 0.09, type: 'square', v: 0.22 }); },
+  splash: function () {
+    this.noise({ d: 0.45, v: 0.45, f: 900, f2: 120 });
+    this.tone({ f: 160, f2: 50, d: 0.4, type: 'sine', v: 0.25 });
+  },
+  squish: function () {
+    this.noise({ d: 0.22, v: 0.5, f: 2500, f2: 300, type: 'bandpass' });
+    this.tone({ f: 320, f2: 60, d: 0.25, type: 'sawtooth', v: 0.2 });
+  },
+  gator: function () {
+    this.noise({ d: 0.18, v: 0.5, f: 1800, f2: 500, type: 'bandpass' });
+    this.tone({ f: 90, d: 0.35, type: 'sawtooth', v: 0.3, f2: 45 });
+  },
+  timeout: function () { this.tone({ f: 500, f2: 90, d: 0.5, type: 'square', v: 0.25 }); },
+  home: function () {
+    var ns = [523, 659, 784, 1047], self = this;
+    ns.forEach(function (n, i) { self.tone({ f: n, t: i * 0.09, d: 0.12, v: 0.25 }); });
+  },
+  levelClear: function () {
+    var ns = [523, 659, 784, 1047, 784, 1047, 1319], self = this;
+    ns.forEach(function (n, i) { self.tone({ f: n, t: i * 0.11, d: 0.14, v: 0.25 }); });
+  },
+  gameOver: function () {
+    var ns = [392, 330, 262, 196, 131], self = this;
+    ns.forEach(function (n, i) { self.tone({ f: n, t: i * 0.22, d: 0.25, type: 'triangle', v: 0.3 }); });
+  },
+  extraLife: function () {
+    var ns = [660, 880, 1100, 1320], self = this;
+    ns.forEach(function (n, i) { self.tone({ f: n, t: i * 0.07, d: 0.1, v: 0.25 }); });
+  },
+  pickup: function () {
+    this.tone({ f: 880, d: 0.07, v: 0.22 });
+    this.tone({ f: 1175, t: 0.08, d: 0.1, v: 0.22 });
+  }
+};
+
+// ---------- Configuration ----------
+var TIME_MAX = 45;
+var HOP_DUR = 0.11;
+var BAY_COLS = [1, 4, 7, 10, 13];
+
+// River rows 1..5. divesAt = level at which those turtles start diving.
+var RIVER_CFG = [
+  { row: 1, type: 'log',    w: 4, speed:  62, gap: 3, offset: 0 },
+  { row: 2, type: 'turtle', w: 3, speed: -48, gap: 2, offset: 1, divesAt: 2 },
+  { row: 3, type: 'log',    w: 6, speed:  40, gap: 4, offset: 0 },
+  { row: 4, type: 'turtle', w: 2, speed: -70, gap: 3, offset: 0, dives: true },
+  { row: 5, type: 'log',    w: 3, speed:  78, gap: 4, offset: 2 }
+];
+// Road rows 7..11.
+var ROAD_CFG = [
+  { row: 7,  type: 'car', color: 'pink',   w: 1, speed: -72, gap: 3,   offset: 0 },
+  { row: 8,  type: 'car', color: 'yellow', w: 1, speed:  56, gap: 2.5, offset: 1 },
+  { row: 9,  type: 'truck',                w: 2, speed: -46, gap: 4,   offset: 0 },
+  { row: 10, type: 'car', color: 'red',    w: 1, speed:  88, gap: 3,   offset: 2 },
+  { row: 11, type: 'dozer',                w: 1, speed: -52, gap: 5,   offset: 0 }
+];
+
+// ---------- State ----------
+var state = 'title';       // title | playing | paused | gameover | levelclear
+var level = 1, score = 0, lives = 3, nextExtra = 20000;
+var hiScore = 0;
+try { hiScore = +(localStorage.getItem('frogger_hi') || 0); } catch (e) {}
+
+var timeLeft = TIME_MAX;
+var bays = [];
+var vehicles = [], platforms = [];
+var popups = [];
+var lady = null, ladyTimer = 10, flyTimer = 6, gatorTimer = 7;
+var levelClearT = 0, animT = 0;
+var frog = null;
+
+function newFrog() {
+  return {
+    col: 7, row: 12,
+    px: 7 * CELL, py: 12 * CELL,
+    fromPx: 7 * CELL, fromPy: 12 * CELL,
+    dir: 'up', hopT: 1,
+    state: 'alive', deathT: 0, cause: '',
+    ladyAttached: false
+  };
+}
+
+// ---------- Level construction ----------
+function spawnRow(c, mul, arr) {
+  var step = (c.w + c.gap) * CELL;
+  var count = Math.ceil((W + step) / step);
+  var span = count * step;
+  for (var i = 0; i < count; i++) {
+    arr.push({
+      row: c.row, type: c.type, color: c.color, w: c.w,
+      x: c.offset * CELL + i * step,
+      speed: c.speed * mul,
+      span: span,
+      dives: !!c.dives || (!!c.divesAt && level >= c.divesAt),
+      diveT: rand(0, 5), divePeriod: rand(4.5, 6.5), state: 'up'
+    });
+  }
+}
+
+function buildLevel() {
+  var mul = 1 + (level - 1) * 0.15;
+  vehicles = []; platforms = [];
+  var i;
+  for (i = 0; i < ROAD_CFG.length; i++) spawnRow(ROAD_CFG[i], mul, vehicles);
+  for (i = 0; i < RIVER_CFG.length; i++) spawnRow(RIVER_CFG[i], mul, platforms);
+  bays = BAY_COLS.map(function (col) { return { col: col, occupied: false, fly: 0, gator: 0 }; });
+  lady = null;
+  ladyTimer = rand(8, 14);
+  flyTimer = rand(4, 7);
+  gatorTimer = rand(5, 9);
+}
+
+function startGame() {
+  level = 1; score = 0; lives = 3; nextExtra = 20000;
+  popups = [];
+  buildLevel();
+  frog = newFrog();
+  timeLeft = TIME_MAX;
+  state = 'playing';
+}
+
+// ---------- Scoring ----------
+function addScore(n, x, y, color) {
+  score += n;
+  if (score > hiScore) hiScore = score;
+  if (x !== undefined) popups.push({ x: x, y: y, text: '+' + n, t: 0, color: color || '#9f6' });
+  while (score >= nextExtra) {
+    lives++;
+    nextExtra += 20000;
+    Sound.extraLife();
+    popups.push({ x: W / 2, y: H - CELL * 2.2, text: '1UP!', t: 0, color: '#0f0' });
+  }
+}
+
+// ---------- Frog control ----------
+function frogRenderPos() {
+  var t = frog.hopT;
+  t = t * t * (3 - 2 * t);
+  return { x: lerp(frog.fromPx, frog.px, t), y: lerp(frog.fromPy, frog.py, t) };
+}
+
+function moveFrog(dir) {
+  if (state !== 'playing' || !frog || frog.state !== 'alive') return;
+  if (frog.hopT < 0.5) return;   // small gate so key-repeat doesn't fly off
+  frog.col = clamp(Math.round(frog.px / CELL), 0, COLS - 1);
+  var col = frog.col, row = frog.row, moved = false;
+  if (dir === 'up' && row > 0) { row--; moved = true; }
+  if (dir === 'down' && row < 12) { row++; moved = true; }
+  if (dir === 'left' && col > 0) { col--; moved = true; }
+  if (dir === 'right' && col < COLS - 1) { col++; moved = true; }
+  if (!moved) return;
+  var rp = frogRenderPos();
+  frog.fromPx = rp.x; frog.fromPy = rp.y;
+  frog.col = col; frog.row = row;
+  frog.px = col * CELL; frog.py = row * CELL;
+  frog.dir = dir; frog.hopT = 0;
+  Sound.hop();
+  if (dir === 'up') addScore(10);
+  checkLadyPickup();
+  if (row === 0) resolveBay();
+}
+
+function killFrog(cause) {
+  if (frog.state !== 'alive') return;
+  frog.fromPx = frog.px; frog.fromPy = frog.py; frog.hopT = 1;
+  frog.state = 'dying'; frog.deathT = 0; frog.cause = cause;
+  if (cause === 'squish') Sound.squish();
+  else if (cause === 'gator') Sound.gator();
+  else if (cause === 'timeout') Sound.timeout();
+  else Sound.splash();
+}
+
+function resolveBay() {
+  var bay = null;
+  for (var i = 0; i < bays.length; i++) if (bays[i].col === frog.col) bay = bays[i];
+  if (!bay) { killFrog('hedge'); return; }
+  if (bay.gator > 0) { killFrog('gator'); return; }
+  if (bay.occupied) { killFrog('occupied'); return; }
+  bay.occupied = true;
+  addScore(50, frog.px + CELL / 2, CELL, '#9f6');
+  var bonus = Math.floor(timeLeft) * 10;
+  if (bonus > 0) addScore(bonus, frog.px + CELL / 2, CELL + 14, '#fff');
+  if (bay.fly > 0) { addScore(200, frog.px + CELL / 2, CELL + 26, '#ff6'); bay.fly = 0; }
+  if (frog.ladyAttached) {
+    addScore(200, frog.px + CELL / 2, CELL + 38, '#f8a');
+    frog.ladyAttached = false; lady = null;
+  }
+  frog.state = 'home'; frog.deathT = 0;
+  Sound.home();
+}
+
+function afterDeath() {
+  lives--;
+  if (lives < 0) {
+    state = 'gameover';
+    try { localStorage.setItem('frogger_hi', hiScore); } catch (e) {}
+    Sound.gameOver();
+  } else {
+    frog = newFrog();
+    timeLeft = TIME_MAX;
+  }
+}
+
+// ---------- Hazards / bonuses ----------
+function checkLadyPickup() {
+  if (!lady || lady.attached || !frog || frog.state !== 'alive') return;
+  if (frog.row !== lady.log.row) return;
+  var lx = lady.log.x + lady.off;
+  if (Math.abs((frog.px + CELL / 2) - lx) < CELL * 0.9) {
+    lady.attached = true; frog.ladyAttached = true;
+    Sound.pickup();
+    popups.push({ x: frog.px + CELL / 2, y: frog.py, text: '♥', t: 0, color: '#f8a' });
+  }
+}
+
+function updateBayHazards(dt) {
+  var i, b;
+  for (i = 0; i < bays.length; i++) {
+    b = bays[i];
+    if (b.fly > 0) b.fly -= dt;
+    if (b.gator > 0) b.gator -= dt;
+  }
+  if (level < 2) return;
+  flyTimer -= dt;
+  if (flyTimer <= 0) {
+    var empty = bays.filter(function (b2) { return !b2.occupied && b2.gator <= 0 && b2.fly <= 0; });
+    if (empty.length) pick(empty).fly = rand(5, 8);
+    flyTimer = rand(6, 11);
+  }
+  gatorTimer -= dt;
+  if (gatorTimer <= 0) {
+    var empty2 = bays.filter(function (b2) { return !b2.occupied && b2.gator <= 0; });
+    if (empty2.length) pick(empty2).gator = rand(2.5, 4);
+    gatorTimer = rand(4, 9);
+  }
+}
+
+function updateLady(dt) {
+  if (level < 3) { lady = null; return; }
+  if (lady) {
+    if (lady.attached) return;
+    lady.ttl -= dt;
+    if (lady.ttl <= 0) { lady = null; ladyTimer = rand(10, 18); }
+  } else {
+    ladyTimer -= dt;
+    if (ladyTimer <= 0) {
+      var logs = platforms.filter(function (p) { return p.type === 'log'; });
+      if (logs.length) {
+        var log = pick(logs);
+        lady = { log: log, off: log.w * CELL / 2, ttl: 9, attached: false };
+      }
+      ladyTimer = rand(8, 14);
+    }
+  }
+}
+
+// ---------- Update ----------
+function moveEntity(e, dt) {
+  e.x += e.speed * dt;
+  var wpx = e.w * CELL;
+  if (e.speed > 0 && e.x > W + 4) e.x -= e.span;
+  else if (e.speed < 0 && e.x < -wpx - 4) e.x += e.span;
+}
+
+function updateTurtle(e, dt) {
+  if (!e.dives) { e.state = 'up'; return; }
+  e.diveT = (e.diveT + dt) % e.divePeriod;
+  var f = e.diveT / e.divePeriod;
+  e.state = f < 0.50 ? 'up'
+          : f < 0.62 ? 'half'
+          : f < 0.85 ? 'under'
+          : f < 0.97 ? 'half' : 'up';
+}
+
+function handleRiver(dt) {
+  var cx = frog.px + CELL / 2;
+  var plat = null;
+  for (var i = 0; i < platforms.length; i++) {
+    var e = platforms[i];
+    if (e.row !== frog.row) continue;
+    if (cx >= e.x - 4 && cx <= e.x + e.w * CELL + 4) { plat = e; break; }
+  }
+  if (!plat) { killFrog('splash'); return; }
+  if (plat.type === 'turtle' && plat.state === 'under') { killFrog('splash'); return; }
+  frog.px += plat.speed * dt;
+  frog.col = clamp(Math.round(frog.px / CELL), 0, COLS - 1);
+  if (frog.px < -CELL * 0.5 || frog.px > W - CELL * 0.5) killFrog('drift');
+}
+
+function handleRoad() {
+  var fx = frog.px + 6, fw = CELL - 12;
+  for (var i = 0; i < vehicles.length; i++) {
+    var e = vehicles[i];
+    if (e.row !== frog.row) continue;
+    if (fx < e.x + e.w * CELL - 2 && fx + fw > e.x + 2) { killFrog('squish'); return; }
+  }
+}
+
+function update(dt) {
+  animT += dt;
+  var i, e;
+
+  if (state === 'title' || state === 'gameover') {
+    for (i = 0; i < vehicles.length; i++) moveEntity(vehicles[i], dt);
+    for (i = 0; i < platforms.length; i++) { e = platforms[i]; moveEntity(e, dt); updateTurtle(e, dt); }
+    return;
+  }
+  if (state === 'levelclear') {
+    levelClearT -= dt;
+    if (levelClearT <= 0) {
+      level++;
+      buildLevel();
+      frog = newFrog();
+      timeLeft = TIME_MAX;
+      state = 'playing';
+    }
+    return;
+  }
+  if (state !== 'playing') return;
+
+  for (i = 0; i < vehicles.length; i++) moveEntity(vehicles[i], dt);
+  for (i = 0; i < platforms.length; i++) { e = platforms[i]; moveEntity(e, dt); updateTurtle(e, dt); }
+  updateBayHazards(dt);
+  updateLady(dt);
+
+  if (frog.state === 'alive') {
+    if (frog.hopT < 1) frog.hopT = Math.min(1, frog.hopT + dt / HOP_DUR);
+    timeLeft -= dt;
+    if (timeLeft <= 0) { timeLeft = 0; killFrog('timeout'); }
+    else {
+      if (frog.row >= 1 && frog.row <= 5) handleRiver(dt);
+      if (frog.state === 'alive' && frog.row >= 7 && frog.row <= 11) handleRoad();
+      if (frog.state === 'alive') checkLadyPickup();
+    }
+  } else if (frog.state === 'dying') {
+    frog.deathT += dt;
+    if (frog.deathT > 1.3) afterDeath();
+  } else if (frog.state === 'home') {
+    frog.deathT += dt;
+    if (frog.deathT > 0.7) {
+      var all = true;
+      for (i = 0; i < bays.length; i++) if (!bays[i].occupied) all = false;
+      if (all) {
+        addScore(1000, W / 2, H / 2, '#ff0');
+        Sound.levelClear();
+        state = 'levelclear'; levelClearT = 2.2;
+      } else {
+        frog = newFrog();
+        timeLeft = TIME_MAX;
+      }
+    }
+  }
+
+  for (i = 0; i < popups.length; i++) popups[i].t += dt;
+  popups = popups.filter(function (p) { return p.t < 1; });
+}
+
+// ---------- Sprite drawing ----------
+function drawFrogSprite(cx, cy, dir, hopping, opt) {
+  opt = opt || {};
+  var s = opt.scale || 1;
+  var body = opt.body || '#39D353';
+  var dark = opt.dark || '#1B8A2F';
+  var light = opt.light || '#B9F6B9';
+  var ang = { up: 0, right: Math.PI / 2, down: Math.PI, left: -Math.PI / 2 }[dir] || 0;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+  ctx.scale(s, s);
+  var u = CELL / 16;
+  function r(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x * u, y * u, w * u, h * u); }
+  if (hopping) {
+    r(-8, 2, 3, 4, dark);  r(5, 2, 3, 4, dark);
+    r(-8, -5, 3, 3, dark); r(5, -5, 3, 3, dark);
+    r(-4, -6, 8, 12, body);
+    r(-3, -7, 6, 2, body);
+    r(-3, -8, 2, 2, '#fff'); r(1, -8, 2, 2, '#fff');
+    r(-2.5, -7.5, 1, 1, '#000'); r(1.5, -7.5, 1, 1, '#000');
+    r(-2, -2, 4, 5, light);
+  } else {
+    r(-7, 1, 3, 5, dark);  r(4, 1, 3, 5, dark);
+    r(-7, -5, 2, 4, dark); r(5, -5, 2, 4, dark);
+    r(-5, -4, 10, 9, body);
+    r(-6, -2, 12, 5, body);
+    r(-4, -7, 8, 4, body);
+    r(-4, -9, 3, 3, '#fff'); r(1, -9, 3, 3, '#fff');
+    r(-3.5, -8, 1.5, 1.5, '#000'); r(2, -8, 1.5, 1.5, '#000');
+    r(-3, -1, 6, 5, light);
+  }
+  ctx.restore();
+}
+
+function drawLog(e) {
+  var y = e.row * CELL, wpx = e.w * CELL;
+  ctx.fillStyle = '#7A4A1F'; rr(e.x + 1, y + 5, wpx - 2, CELL - 10, 9); ctx.fill();
+  ctx.fillStyle = '#9C6B30'; rr(e.x + 3, y + 7, wpx - 6, CELL - 14, 7); ctx.fill();
+  ctx.strokeStyle = '#5C3A17'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(e.x + 10, y + CELL / 2, 4, 0, 7); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(e.x + 16, y + 12); ctx.lineTo(e.x + wpx - 10, y + 12);
+  ctx.moveTo(e.x + 16, y + 20); ctx.lineTo(e.x + wpx - 10, y + 20);
+  ctx.stroke();
+}
+
+function drawTurtle(e, x, y) {
+  var cx = x + CELL / 2, cy = y + CELL / 2;
+  if (e.state === 'under') {
+    ctx.strokeStyle = 'rgba(255,255,255,.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, 5 + 2 * Math.sin(animT * 6 + cx), 0, 7); ctx.stroke();
+    return;
+  }
+  var s = 1, a = 1;
+  if (e.state === 'half') { s = 0.8; a = 0.75; }
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy); ctx.scale(s, s);
+  var hd = e.speed > 0 ? 1 : -1;
+  ctx.fillStyle = '#1d6b3a';
+  ctx.fillRect(-13, -4, 5, 8); ctx.fillRect(8, -4, 5, 8);
+  ctx.fillRect(-4, -13, 8, 5); ctx.fillRect(-4, 8, 8, 5);
+  ctx.fillStyle = '#2E8B57';
+  ctx.beginPath(); ctx.arc(0, 0, 11, 0, 7); ctx.fill();
+  ctx.fillStyle = '#3CB371';
+  ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill();
+  ctx.fillStyle = '#8FBC8F';
+  ctx.beginPath(); ctx.arc(13 * hd, 0, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(14 * hd, -1.5, 1, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function drawCar(e) {
+  var y = e.row * CELL;
+  ctx.save();
+  ctx.translate(e.x + CELL / 2, y + CELL / 2);
+  if (e.speed < 0) ctx.scale(-1, 1);
+  var c = e.color === 'red' ? '#E53935' : e.color === 'yellow' ? '#FDD835' : '#F48FB1';
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-12, -12, 6, 4); ctx.fillRect(6, -12, 6, 4);
+  ctx.fillRect(-12, 8, 6, 4);  ctx.fillRect(6, 8, 6, 4);
+  ctx.fillStyle = c; rr(-15, -8, 30, 16, 5); ctx.fill();
+  ctx.fillStyle = '#B3E5FC';
+  ctx.fillRect(-4, -6, 9, 12);
+  ctx.fillRect(8, -5, 4, 10);
+  ctx.fillStyle = c; ctx.fillRect(1, -6, 2, 12);
+  ctx.fillStyle = '#FFFDE7';
+  ctx.fillRect(14, -5, 2, 3); ctx.fillRect(14, 2, 2, 3);
+  ctx.fillStyle = '#B71C1C';
+  ctx.fillRect(-16, -5, 2, 3); ctx.fillRect(-16, 2, 2, 3);
+  ctx.restore();
+}
+
+function drawTruck(e) {
+  var y = e.row * CELL, wpx = e.w * CELL;
+  ctx.save();
+  ctx.translate(e.x + wpx / 2, y + CELL / 2);
+  if (e.speed < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = '#CFD8DC'; rr(-31, -10, 42, 20, 3); ctx.fill();
+  ctx.fillStyle = '#7E57C2'; ctx.fillRect(-31, -3, 42, 6);
+  ctx.fillStyle = '#5E35B1'; rr(12, -9, 17, 18, 4); ctx.fill();
+  ctx.fillStyle = '#B3E5FC'; ctx.fillRect(21, -6, 6, 12);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-26, -13, 7, 4); ctx.fillRect(-26, 9, 7, 4);
+  ctx.fillRect(16, -13, 7, 4);  ctx.fillRect(16, 9, 7, 4);
+  ctx.fillStyle = '#FFFDE7';
+  ctx.fillRect(29, -6, 2, 4); ctx.fillRect(29, 2, 2, 4);
+  ctx.restore();
+}
+
+function drawDozer(e) {
+  var y = e.row * CELL;
+  ctx.save();
+  ctx.translate(e.x + CELL / 2, y + CELL / 2);
+  if (e.speed < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = '#212121'; rr(-13, -12, 22, 24, 4); ctx.fill();
+  ctx.fillStyle = '#424242';
+  for (var i = -10; i <= 4; i += 4) ctx.fillRect(i, -12, 2, 24);
+  ctx.fillStyle = '#F9A825'; rr(-10, -8, 16, 16, 2); ctx.fill();
+  ctx.fillStyle = '#FDD835'; ctx.fillRect(-6, -5, 8, 10);
+  ctx.fillStyle = '#000'; ctx.fillRect(-9, -3, 3, 6);
+  ctx.fillStyle = '#90A4AE'; ctx.fillRect(11, -13, 5, 26);
+  ctx.fillStyle = '#607D8B'; ctx.fillRect(11, -13, 2, 26);
+  ctx.restore();
+}
+
+function drawGator(x, y) {
+  ctx.fillStyle = '#1B5E20'; rr(x + 4, y + 6, CELL - 8, CELL - 10, 4); ctx.fill();
+  ctx.fillStyle = '#2E7D32'; rr(x + 6, y + 15, CELL - 12, 13, 3); ctx.fill();
+  ctx.fillStyle = '#B71C1C'; ctx.fillRect(x + 7, y + 21, CELL - 14, 5);
+  ctx.fillStyle = '#fff';
+  for (var i = 0; i < 5; i++) ctx.fillRect(x + 8 + i * 3.4, y + 21, 2, 2);
+  ctx.fillStyle = '#FFEB3B';
+  ctx.fillRect(x + 8, y + 8, 4, 4); ctx.fillRect(x + CELL - 12, y + 8, 4, 4);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x + 9, y + 9, 2, 2); ctx.fillRect(x + CELL - 11, y + 9, 2, 2);
+}
+
+function drawFly(x, y) {
+  var cx = x + CELL / 2, cy = y + CELL / 2;
+  var flick = Math.sin(animT * 40) > 0 ? 1 : 0.6;
+  ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.fillRect(cx - 9, cy - 6, 6, 4 * flick);
+  ctx.fillRect(cx + 3, cy - 6, 6, 4 * flick);
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#E53935';
+  ctx.fillRect(cx - 2, cy - 3, 2, 2); ctx.fillRect(cx + 1, cy - 3, 2, 2);
+}
+
+// ---------- Scene rendering ----------
+function drawBackground() {
+  var i, r, x, y;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+
+  // Row 0: hedge + home bays
+  ctx.fillStyle = '#0B5D1E'; ctx.fillRect(0, 0, W, CELL);
+  ctx.fillStyle = '#0A4A18';
+  for (i = 0; i < 40; i++) ctx.fillRect((i * 53) % W, (i * 29) % CELL, 4, 4);
+  for (i = 0; i < bays.length; i++) {
+    var b = bays[i];
+    x = b.col * CELL;
+    ctx.fillStyle = '#000'; ctx.fillRect(x + 2, 3, CELL - 4, CELL - 6);
+    ctx.strokeStyle = '#1E9E3A'; ctx.lineWidth = 2;
+    ctx.strokeRect(x + 2, 3, CELL - 4, CELL - 6);
+    if (b.occupied) drawFrogSprite(x + CELL / 2, CELL / 2, 'up', false, { scale: 0.9 });
+    else if (b.gator > 0) {
+      if (!(b.gator < 0.8 && Math.sin(animT * 30) > 0)) drawGator(x, 0);
+    } else if (b.fly > 0) {
+      if (!(b.fly < 1 && Math.sin(animT * 30) > 0)) drawFly(x, 0);
+    }
+  }
+
+  // River rows 1..5
+  ctx.fillStyle = '#1414C8'; ctx.fillRect(0, CELL, W, CELL * 5);
+  ctx.strokeStyle = 'rgba(255,255,255,.09)'; ctx.lineWidth = 2;
+  for (r = 1; r <= 5; r++) {
+    y = r * CELL;
+    for (i = 0; i < 4; i++) {
+      x = ((i * 137 + r * 61 + animT * 25 * (r % 2 ? 1 : -1)) % (W + 60) + W + 60) % (W + 60) - 30;
+      ctx.beginPath(); ctx.moveTo(x, y + 10); ctx.lineTo(x + 18, y + 10); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + 40, y + 22); ctx.lineTo(x + 60, y + 22); ctx.stroke();
+    }
+  }
+
+  // Row 6: safe median (purple)
+  ctx.fillStyle = '#9E4BD8'; ctx.fillRect(0, 6 * CELL, W, CELL);
+  ctx.fillStyle = 'rgba(0,0,0,.25)';
+  for (i = 0; i < 30; i++) ctx.fillRect((i * 47) % W, 6 * CELL + (i * 13) % CELL, 3, 3);
+
+  // Road rows 7..11
+  ctx.fillStyle = '#101014'; ctx.fillRect(0, 7 * CELL, W, CELL * 5);
+  ctx.strokeStyle = 'rgba(200,200,200,.35)'; ctx.lineWidth = 2;
+  ctx.setLineDash([14, 18]);
+  for (r = 8; r <= 11; r++) {
+    ctx.beginPath(); ctx.moveTo(0, r * CELL); ctx.lineTo(W, r * CELL); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Row 12: starting pavement (purple / black speckled)
+  ctx.fillStyle = '#7B2FBE'; ctx.fillRect(0, 12 * CELL, W, CELL);
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  for (i = 0; i < 30; i++) ctx.fillRect((i * 37) % W, 12 * CELL + (i * 17) % CELL, 3, 3);
+}
+
+function drawLady() {
+  if (!lady || lady.attached) return;
+  var lx = lady.log.x + lady.off;
+  var cy = lady.log.row * CELL + CELL / 2;
+  if (lady.ttl < 2 && Math.sin(animT * 25) > 0) return;
+  drawFrogSprite(lx, cy, lady.log.speed > 0 ? 'right' : 'left', false,
+    { body: '#F06292', dark: '#C2185B', light: '#F8BBD0', scale: 0.85 });
+}
+
+function drawFrog() {
+  if (!frog || state === 'title' || state === 'gameover') return;
+  if (frog.state === 'home') return;
+  var p = frogRenderPos();
+  var cx = p.x + CELL / 2, cy = p.y + CELL / 2;
+  var i;
+
+  if (frog.state === 'dying') {
+    var t = frog.deathT;
+    if (frog.cause === 'splash' || frog.cause === 'drift' || frog.cause === 'timeout') {
+      for (i = 0; i < 3; i++) {
+        var rad = ((t * 42) + i * 9) % 26;
+        ctx.strokeStyle = 'rgba(255,255,255,' + Math.max(0, 0.9 - t / 1.3) + ')';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, rad, 0, 7); ctx.stroke();
+      }
+    } else if (frog.cause === 'squish') {
+      ctx.globalAlpha = Math.max(0, 1 - t / 1.3);
+      ctx.fillStyle = '#39D353';
+      ctx.beginPath(); ctx.ellipse(cx, cy + 4, 15, 6, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#B71C1C';
+      ctx.beginPath(); ctx.ellipse(cx, cy + 7, 9, 3, 0, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.globalAlpha = Math.max(0, 1 - t / 1.3);
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(cx, cy - 2, 8, 0, 7); ctx.fill();
+      ctx.fillRect(cx - 6, cy + 2, 12, 6);
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.arc(cx - 3, cy - 3, 2.5, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + 3, cy - 3, 2.5, 0, 7); ctx.fill();
+      ctx.fillRect(cx - 1, cy + 2, 2, 3);
+      ctx.globalAlpha = 1;
+    }
+    return;
+  }
+
+  var hopping = frog.hopT < 1;
+  var sc = 1 + 0.15 * Math.sin(Math.PI * Math.min(1, frog.hopT));
+  drawFrogSprite(cx, cy, frog.dir, hopping, { scale: sc });
+
+  if (frog.ladyAttached) {
+    drawFrogSprite(cx, cy + 9, frog.dir, hopping,
+      { body: '#F06292', dark: '#C2185B', light: '#F8BBD0', scale: 0.55 });
+  }
+}
+
+function drawHUD() {
+  var y0 = PLAY_ROWS * CELL;
+  var i;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, y0, W, H - y0);
+
+  // Timer bar
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('TIME', 8, y0 + 20);
+  var bw = W - 90;
+  var frac = clamp(timeLeft / TIME_MAX, 0, 1);
+  ctx.fillStyle = frac > 0.3 ? '#22cc22' : (frac > 0.15 ? '#ffcc00' : '#ff3333');
+  ctx.fillRect(60, y0 + 8, bw * frac, 12);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1;
+  ctx.strokeRect(60, y0 + 8, bw, 12);
+  ctx.fillStyle = '#0ff'; ctx.textAlign = 'right';
+  ctx.fillText('HI ' + padNum(hiScore, 6), W - 8, y0 + 20);
+
+  // Bottom row: lives / level / score
+  var y1 = y0 + CELL;
+  for (i = 0; i < Math.max(0, lives); i++) {
+    drawFrogSprite(16 + i * 24, y1 + CELL / 2, 'up', false, { scale: 0.65 });
+  }
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+  ctx.fillText('LEVEL ' + level, W / 2, y1 + 21);
+  ctx.fillStyle = '#ff0'; ctx.textAlign = 'right';
+  ctx.fillText('SCORE ' + padNum(score, 6), W - 8, y1 + 21);
+}
+
+function drawPopups() {
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'center';
+  for (var i = 0; i < popups.length; i++) {
+    var p = popups[i];
+    ctx.globalAlpha = Math.max(0, 1 - p.t);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y - p.t * 22);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function dimScreen(a) {
+  ctx.fillStyle = 'rgba(0,0,0,' + a + ')';
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawTitle() {
+  dimScreen(0.55);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 46px monospace';
+  ctx.fillStyle = '#0a3010';
+  ctx.fillText('FROGGER', W / 2 + 4, 124);
+  ctx.fillStyle = '#39D353';
+  ctx.fillText('FROGGER', W / 2, 120);
+  ctx.fillStyle = '#9E4BD8';
+  ctx.fillRect(W / 2 - 110, 134, 220, 4);
+
+  ctx.font = 'bold 14px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('GUIDE 5 FROGS SAFELY HOME', W / 2, 180);
+  ctx.fillText('DODGE TRAFFIC — RIDE LOGS & TURTLES', W / 2, 202);
+  ctx.fillText("DON'T LET TURTLES DIVE UNDER YOU!", W / 2, 224);
+
+  ctx.fillStyle = '#ff0';
+  ctx.fillText('ARROWS / WASD : HOP', W / 2, 268);
+  ctx.fillText('P : PAUSE     M : MUTE', W / 2, 290);
+
+  ctx.fillStyle = '#0ff';
+  ctx.fillText('HI-SCORE  ' + padNum(hiScore, 6), W / 2, 330);
+
+  if (Math.sin(animT * 5) > -0.2) {
+    ctx.font = 'bold 18px monospace';
+    ctx.fillStyle = '#39D353';
+    ctx.fillText('PRESS ENTER OR TAP TO START', W / 2, 380);
+  }
+  drawFrogSprite(W / 2, 425, 'up', Math.sin(animT * 4) > 0, { scale: 1.3 });
+}
+
+function drawPaused() {
+  dimScreen(0.6);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 34px monospace';
+  ctx.fillStyle = '#ff0';
+  ctx.fillText('PAUSED', W / 2, H / 2 - 10);
+  ctx.font = 'bold 14px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('PRESS P TO RESUME', W / 2, H / 2 + 24);
+}
+
+function drawGameOver() {
+  dimScreen(0.65);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 38px monospace';
+  ctx.fillStyle = '#E53935';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 40);
+  ctx.font = 'bold 16px monospace';
+  ctx.fillStyle = '#ff0';
+  ctx.fillText('SCORE  ' + padNum(score, 6), W / 2, H / 2 + 4);
+  ctx.fillStyle = '#0ff';
+  ctx.fillText('HI     ' + padNum(hiScore, 6), W / 2, H / 2 + 30);
+  if (Math.sin(animT * 5) > -0.2) {
+    ctx.fillStyle = '#39D353';
+    ctx.fillText('PRESS ENTER OR TAP', W / 2, H / 2 + 70);
+  }
+}
+
+function drawLevelClear() {
+  dimScreen(0.45);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 30px monospace';
+  ctx.fillStyle = '#39D353';
+  ctx.fillText('LEVEL COMPLETE!', W / 2, H / 2 - 16);
+  ctx.font = 'bold 16px monospace';
+  ctx.fillStyle = '#ff0';
+  ctx.fillText('+1000 BONUS', W / 2, H / 2 + 18);
+}
+
+// ---------- Render ----------
+function render() {
+  drawBackground();
+
+  var i, e;
+  for (i = 0; i < platforms.length; i++) {
+    e = platforms[i];
+    if (e.type === 'log') drawLog(e);
+    else for (var k = 0; k < e.w; k++) drawTurtle(e, e.x + k * CELL, e.row * CELL);
+  }
+  drawLady();
+
+  for (i = 0; i < vehicles.length; i++) {
+    e = vehicles[i];
+    if (e.type === 'car') drawCar(e);
+    else if (e.type === 'truck') drawTruck(e);
+    else drawDozer(e);
+  }
+
+  drawFrog();
+  drawPopups();
+  drawHUD();
+
+  if (state === 'title') drawTitle();
+  else if (state === 'paused') drawPaused();
+  else if (state === 'gameover') drawGameOver();
+  else if (state === 'levelclear') drawLevelClear();
+}
+
+// ---------- Main loop ----------
+var lastTs = 0;
+function loop(ts) {
+  if (!lastTs) lastTs = ts;
+  var dt = Math.min((ts - lastTs) / 1000, 0.05);
+  lastTs = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ---------- Input ----------
+var KEYMAP = {
+  ArrowUp: 'up', KeyW: 'up',
+  ArrowDown: 'down', KeyS: 'down',
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right'
+};
+
+window.addEventListener('keydown', function (e) {
+  Sound.ensure();
+  if (e.code === 'ArrowUp' || e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'Space') {
+    e.preventDefault();
+  }
+  if (e.code === 'KeyM') { Sound.muted = !Sound.muted; updateMuteBtn(); return; }
+
+  if (state === 'title' || state === 'gameover') {
+    if (e.code === 'Enter' || e.code === 'Space') startGame();
+    return;
+  }
+  if (state === 'playing') {
+    if (e.code === 'KeyP' || e.code === 'Escape') { state = 'paused'; return; }
+    var d = KEYMAP[e.code];
+    if (d) moveFrog(d);
+  } else if (state === 'paused') {
+    if (e.code === 'KeyP' || e.code === 'Escape' || e.code === 'Enter') state = 'playing';
+  }
+});
+
+// Touch controls
+var dpad = document.getElementById('dpad');
+var muteBtn = document.getElementById('muteBtn');
+var isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+if (isTouch) {
+  dpad.classList.remove('hidden');
+  muteBtn.classList.remove('hidden');
+}
+
+function bindBtn(id, dir) {
+  var el = document.getElementById(id);
+  el.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    Sound.ensure();
+    if (state === 'title' || state === 'gameover') { startGame(); return; }
+    moveFrog(dir);
+  });
+  el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+}
+bindBtn('b-up', 'up');
+bindBtn('b-down', 'down');
+bindBtn('b-left', 'left');
+bindBtn('b-right', 'right');
+
+function updateMuteBtn() { muteBtn.textContent = Sound.muted ? '🔇' : '🔊'; }
+muteBtn.addEventListener('pointerdown', function (e) {
+  e.preventDefault();
+  Sound.ensure();
+  Sound.muted = !Sound.muted;
+  updateMuteBtn();
+});
+
+canvas.addEventListener('pointerdown', function () {
+  Sound.ensure();
+  if (state === 'title' || state === 'gameover') startGame();
+});
+
+// ---------- Boot ----------
+buildLevel();          // animated backdrop behind the title screen
+frog = newFrog();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
