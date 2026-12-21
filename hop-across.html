@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <link rel="icon" href="data:,">
-<title>FROGGER — HTML5 Arcade Clone</title>
+<title>HOP ACROSS — HTML5 Arcade</title>
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
@@ -58,7 +58,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Frogger and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit Hop Across and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -846,9 +846,9 @@ function drawTitle() {
   ctx.textAlign = 'center';
   ctx.font = 'bold 46px monospace';
   ctx.fillStyle = '#0a3010';
-  ctx.fillText('FROGGER', W / 2 + 4, 124);
+  ctx.fillText('HOP ACROSS', W / 2 + 4, 124);
   ctx.fillStyle = '#39D353';
-  ctx.fillText('FROGGER', W / 2, 120);
+  ctx.fillText('HOP ACROSS', W / 2, 120);
   ctx.fillStyle = '#9E4BD8';
   ctx.fillRect(W / 2 - 110, 134, 220, 4);
 

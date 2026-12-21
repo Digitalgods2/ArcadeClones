@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
 <link rel="icon" href="data:,">
-<title>MISSILE COMMAND — Single-File Arcade Clone</title>
+<title>CITY SHIELD — Single-File Arcade</title>
 <style>
   /* ==================================================================
      CSS — presentation shell only. The game itself is 100% canvas.
@@ -42,7 +42,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Missile Command and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit City Shield and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -877,9 +877,9 @@ function drawTitleScreen(p) {
   const cx = GAME_W / 2;
   ctx.textAlign = 'center';
   ctx.font = '900 62px "Arial Black", Arial, sans-serif';
-  ctx.fillStyle = 'rgba(255,0,255,0.65)'; ctx.fillText('MISSILE COMMAND', cx + 3, 152);
-  ctx.fillStyle = 'rgba(0,255,255,0.65)'; ctx.fillText('MISSILE COMMAND', cx - 3, 152);
-  ctx.fillStyle = '#ffffff';              ctx.fillText('MISSILE COMMAND', cx, 152);
+  ctx.fillStyle = 'rgba(255,0,255,0.65)'; ctx.fillText('CITY SHIELD', cx + 3, 152);
+  ctx.fillStyle = 'rgba(0,255,255,0.65)'; ctx.fillText('CITY SHIELD', cx - 3, 152);
+  ctx.fillStyle = '#ffffff';              ctx.fillText('CITY SHIELD', cx, 152);
   text('A SINGLE-FILE TRIBUTE TO THE 1980 ARCADE CLASSIC', cx, 188, 12, p.accent, 'center');
   const rows = [
     ['MOUSE', 'AIM THE CROSSHAIR'],

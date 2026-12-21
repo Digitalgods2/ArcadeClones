@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
 <link rel="icon" href="data:,">
-<title>Pac-Man — HTML5 Canvas Clone</title>
+<title>MAZE MUNCHER — HTML5 Canvas Arcade</title>
 <style>
   /* ===== Responsive centering & crisp retro scaling ===== */
   html, body { height: 100%; margin: 0; padding: 0; background: #000; overflow: hidden; }
@@ -25,7 +25,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Pac-Man and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit Maze Muncher and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -917,11 +917,11 @@ class Game {
   renderMenu(ctx){
     ctx.fillStyle = 'rgba(0,0,16,0.72)';
     ctx.fillRect(0,40,W,31*TILE+8);
-    text(ctx,'PAC-MAN',W/2,96,'#ffe800',40);
-    text(ctx,'HTML5 CANVAS CLONE',W/2,126,'#88aaff',11);
+    text(ctx,'MAZE MUNCHER',W/2,96,'#ffe800',40);
+    text(ctx,'HTML5 CANVAS ARCADE',W/2,126,'#88aaff',11);
     text(ctx,'CHARACTER / NICKNAME',W/2,176,'#fff',13);
-    const rows = [[this.blinky,'-SHADOW','"BLINKY"'],[this.pinky,'-SPEEDY','"PINKY"'],
-                  [this.inky,'-BASHFUL','"INKY"'],[this.clyde,'-POKEY','"CLYDE"']];
+    const rows = [[this.blinky,'-HUNTER','"RUBY"'],[this.pinky,'-SCHEMER','"ROSE"'],
+                  [this.inky,'-WILDCARD','"FROST"'],[this.clyde,'-DRIFTER','"AMBER"']];
     rows.forEach((r,i)=>{
       const y = 206 + i*26;
       drawGhostSprite(ctx,84,y,{color:r[0].color,dir:RIGHT,frame:Math.floor(this.time*6)%2});

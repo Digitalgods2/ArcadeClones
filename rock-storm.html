@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" href="data:,">
-<title>NEON ASTEROIDS</title>
+<title>ROCK STORM — Neon Vector Edition</title>
 <style>
   /* ==========================================================================
      LAYOUT: Full-bleed canvas on a true-black page. A pure-CSS overlay adds a
@@ -49,7 +49,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Asteroids and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit Rock Storm and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -892,7 +892,7 @@ function drawHUD() {
 
 function drawTitle() {
   const cx = W / 2;
-  glowText('ASTEROIDS', cx, H * 0.24, Math.min(84, W / 9), COL.ship);
+  glowText('ROCK STORM', cx, H * 0.24, Math.min(84, W / 9), COL.ship);
   glowText('◢ NEON VECTOR EDITION ◣', cx, H * 0.24 + 52, 15, COL.ufo);
   glowText('HI-SCORE  ' + String(highScore).padStart(6, '0'), cx, H * 0.38, 16, COL.white);
 

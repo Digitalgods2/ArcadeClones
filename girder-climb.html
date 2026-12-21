@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <link rel="icon" href="data:,">
-<title>DONKEY KONG — 25m Girder Stage</title>
+<title>GIRDER CLIMB — 25m Girder Stage</title>
 <style>
   html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden;}
   body{display:flex;align-items:center;justify-content:center;}
@@ -34,7 +34,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Donkey Kong and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit Girder Climb and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -972,7 +972,7 @@ function drawWorld(){
 
 function drawStartScreen(){
   ctx.fillStyle = '#000'; ctx.fillRect(0,0,VW,VH);
-  text('DONKEY KONG', VW/2, 70, '#FF4040', 38, 'center');
+  text('GIRDER CLIMB', VW/2, 70, '#FF4040', 38, 'center');
   text('25m GIRDER STAGE', VW/2, 96, '#40C0FF', 14, 'center');
 
   img(SPR.dk, VW/2 - SPR.dk.w/2, 130);
@@ -985,7 +985,7 @@ function drawStartScreen(){
   text('HOW TO PLAY', VW/2, 282, '#FF40C0', 14, 'center');
   text('ARROWS / WASD ... MOVE + CLIMB', VW/2, 306, '#FFF', 12, 'center');
   text('SPACE ........... JUMP', VW/2, 324, '#FFF', 12, 'center');
-  text('REACH PAULINE TO CLEAR THE STAGE', VW/2, 348, '#3EE0F8', 12, 'center');
+  text('REACH THE TOP TO CLEAR THE STAGE', VW/2, 348, '#3EE0F8', 12, 'center');
   text('JUMP BARRELS = 100 PTS   HAMMER = SMASH!', VW/2, 368, '#3EE0F8', 11, 'center');
 
   // decorative girders

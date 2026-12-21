@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <link rel="icon" href="data:,">
-<title>CENTIPEDE — Arcade Clone</title>
+<title>GARDEN CRAWLER — Retro Arcade</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -50,7 +50,7 @@
   #arcade-menu-button kbd{padding:3px 5px;border:1px solid #00e5ff;border-radius:3px;color:#00e5ff;font:inherit;text-shadow:0 0 6px #00e5ff}
   #arcade-menu-button:hover,#arcade-menu-button:focus-visible{opacity:1;transform:translateY(-1px);box-shadow:0 0 0 2px #050505,0 0 24px rgba(255,60,172,.95),inset 0 0 12px rgba(0,229,255,.2);outline:2px solid #fff;outline-offset:3px}
 </style>
-<button id="arcade-menu-button" type="button" aria-label="Exit Centipede and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
+<button id="arcade-menu-button" type="button" aria-label="Exit Garden Crawler and return to the arcade menu" aria-keyshortcuts="Escape"><span>EXIT TO ARCADE</span><kbd>ESC</kbd></button>
 <script>
 (() => {
   const exitToArcade = () => window.location.assign('menu.html');
@@ -866,7 +866,7 @@ class GameEngine {
 
     switch(this.state){
       case 'attract': {
-        this.text('CENTIPEDE',W/2,60,34,'#4dff4d');
+        this.text('GARDEN CRAWLER',W/2,60,34,'#4dff4d');
         this.text('A RETRO ARCADE HOMAGE',W/2,100,10,'#888');
         for(const s of this.attractPedes) g.drawImage(Sprites.bodyA||Sprites.player, 0,0); // placeholder safe
         if(Sprites.bodyA) this.attractPedes.forEach((s,i)=>g.drawImage(i===0?Sprites.head:Sprites.bodyA,s.x-8,s.y-8));
